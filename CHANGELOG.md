@@ -2,6 +2,14 @@
 
 All notable changes to GuardRail Gate are documented in this file.
 
+## [0.3.0] - 2026-12-16 (Phase 3)
+### Added
+- YAML + runtime policy engine (`src/guardrail_gate/policies.py`) with hot reload, multi-tenant SHA-256 key authentication (`hmac.compare_digest`), and per-route `fail_mode` (`open` / `closed`).
+- Storage & cache backends (`src/guardrail_gate/storage/store.py`, `cache.py`): SQLite repository for PII-redacted audit events, feedback, review queue, allow/deny lists, and tenant policies; sliding-window rate limiter, LRU cache, and Redis adapter.
+- OpenAI `/v1/chat/completions` and Anthropic `/v1/messages` reverse-proxy endpoints (`src/guardrail_gate/proxy.py`, `api/routes_proxy.py`) with sanitization, streaming passthrough, and SSRF validation (`src/guardrail_gate/security.py`).
+- Admin endpoints (`src/guardrail_gate/api/routes_admin.py`) for policies, lists, feedback, audit, and review queue resolution.
+- Sync & async Python SDK (`src/guardrail_gate/sdk.py`) and RAG/tool-agent/LangChain/LlamaIndex examples (`examples/`).
+
 ## [0.2.0] - 2026-12-16 (Phase 2)
 ### Added
 - Layer 2 CPU-optimized INT8 ONNX sequence classifier (`src/guardrail_gate/detectors/layer2_ml.py`) with Platt/temperature calibration and non-Latin/OOV damping guard.

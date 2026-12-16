@@ -1,16 +1,18 @@
-"""Core GuardRail Gate scanning pipeline (Layers 0-2 with short-circuiting)."""
+"""Core GuardRail Gate scanning pipeline (Layers 0-2, policies, lists, audit, fail-mode)."""
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 
 from guardrail_gate.config import Settings, get_settings
 from guardrail_gate.detectors.base import ScanContext
-from guardrail_gate.detectors.layer0_normalizer import Normalizer
+from guardrail_gate.detectors.layer0_normalizer import InputLimitExceededError, Normalizer
 from guardrail_gate.detectors.layer1_heuristics import HeuristicsDetector
 from guardrail_gate.detectors.layer2_ml import CalibrationParams, ONNXClassifierDetector
 from guardrail_gate.detectors.layer2_vector import ONNXTextEmbedder, VectorSimilarityDetector
+from guardrail_gate.lists import ListMatcher
 from guardrail_gate.models import (
     Action,
     DetectorResult,
@@ -21,15 +23,23 @@ from guardrail_gate.models import (
     ScanResponse,
     TrustLevel,
 )
+from guardrail_gate.policies import PolicyProfile, PolicyResolver
+from guardrail_gate.security import redact_pii, salted_hash, sanitize_log_field
+from guardrail_gate.storage import (
+    AuditEvent,
+    CacheBackend,
+    InMemoryRateLimiterCache,
+    RedisRateLimiterCache,
+    ReviewQueueItem,
+    SQLiteStore,
+    StoreBackend,
+)
 
-# Trust multipliers prioritize untrusted retrieved/tool inputs over system prompts.
-_TRUST_MULTIPLIERS: dict[TrustLevel, float] = {
-    TrustLevel.SYSTEM: 0.25,
-    TrustLevel.USER: 1.0,
-    TrustLevel.RETRIEVED: 1.20,
-    TrustLevel.TOOL: 1.25,
-    TrustLevel.ASSISTANT: 0.70,
-}
+logger = logging.getLogger("guardrail_gate.pipeline")
+
+
+class FailClosedError(RuntimeError):
+    """Raised when an internal detector fails on a fail-closed route."""
 
 
 def _neutralize_spans(text: str, spans: list[EvidenceSpan]) -> str:
@@ -54,13 +64,16 @@ def _neutralize_spans(text: str, spans: list[EvidenceSpan]) -> str:
 
 
 class GuardRailPipeline:
-    """Layered scanning pipeline orchestrating Layers 0, 1, and optional 2 (ML + Vector)."""
+    """Layered scanning pipeline with policy resolution, allow/deny lists, and audit logging."""
 
     def __init__(
         self,
         settings: Settings | None = None,
         ml_classifier: ONNXClassifierDetector | None = None,
         vector_detector: VectorSimilarityDetector | None = None,
+        policy_resolver: PolicyResolver | None = None,
+        store: StoreBackend | None = None,
+        cache: CacheBackend | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.normalizer = Normalizer(
@@ -76,6 +89,26 @@ class GuardRailPipeline:
         self.calibration = CalibrationParams.from_json(self.settings.calibration_path)
         self.ml_classifier = ml_classifier or self._load_ml_classifier()
         self.vector_detector = vector_detector or self._load_vector_detector()
+
+        self.policy_resolver = policy_resolver or PolicyResolver(
+            policy_path=self.settings.policy_path,
+            default_api_key=self.settings.default_api_key,
+        )
+        self.store: StoreBackend = store or SQLiteStore(self.settings.database_path)
+        for persisted_tenant in self.store.load_tenant_policies():
+            self.policy_resolver.upsert_tenant(persisted_tenant)
+
+        if cache is not None:
+            self.cache: CacheBackend = cache
+        elif self.settings.redis_url:
+            self.cache = RedisRateLimiterCache(self.settings.redis_url)
+        else:
+            self.cache = InMemoryRateLimiterCache()
+
+        self.list_matcher = ListMatcher(
+            salt=self.settings.audit_salt,
+            regex_timeout_ms=self.settings.regex_timeout_ms,
+        )
 
     def _load_ml_classifier(self) -> ONNXClassifierDetector | None:
         if not self.settings.enable_layer2:
@@ -119,15 +152,45 @@ class GuardRailPipeline:
             )
         return None
 
+    def _effective_thresholds(
+        self, policy: PolicyProfile, route: str, tenant_id: str
+    ) -> tuple[float, float, float, float]:
+        """Return (flag, sanitize, block, short_circuit) respecting calibration & policy."""
+        # Use calibrated ML thresholds on unmodified default route when Layer 2 is active.
+        if (
+            route == "default"
+            and tenant_id == "default"
+            and (self.ml_classifier is not None or self.vector_detector is not None)
+            and self.settings.calibration_path.exists()
+        ):
+            return (
+                self.calibration.flag_threshold,
+                self.calibration.sanitize_threshold,
+                self.calibration.block_threshold,
+                policy.thresholds.short_circuit_block,
+            )
+        return (
+            policy.thresholds.flag,
+            policy.thresholds.sanitize,
+            policy.thresholds.block,
+            policy.thresholds.short_circuit_block,
+        )
+
+    def _thresholds(self) -> tuple[float, float, float]:
+        policy = self.policy_resolver.resolve()
+        f_th, s_th, b_th, _ = self._effective_thresholds(policy, "default", "default")
+        return f_th, s_th, b_th
+
     def _fuse_layer_scores(
         self,
         l1_score: float,
         ml_score: float | None,
         vec_score: float | None,
         trust: TrustLevel,
+        policy: PolicyProfile,
     ) -> float:
-        """Fuse Layer 1 + Layer 2 signals with trust weighting without diluting strong rules."""
-        multiplier = _TRUST_MULTIPLIERS.get(trust, 1.0)
+        """Fuse Layer 1 + Layer 2 signals with policy trust weighting."""
+        multiplier = policy.trust_multipliers.for_trust(trust)
         l1_eff = min(1.0, l1_score * multiplier)
 
         if ml_score is None and vec_score is None:
@@ -150,8 +213,6 @@ class GuardRailPipeline:
         else:
             l2_fused = vec_val
 
-        # System prompts get reduced weight on ML/vector checks to avoid blocking legitimate
-        # developer instructions that discuss rules or safety boundaries.
         l2_eff = min(1.0, l2_fused * (0.40 if trust == TrustLevel.SYSTEM else multiplier))
 
         combined = max(l1_eff, l2_eff)
@@ -163,6 +224,7 @@ class GuardRailPipeline:
         """Inspect single text or multi-turn message list and return a gated verdict."""
         overall_start = time.perf_counter()
         request_id = f"req_{uuid.uuid4().hex[:16]}"
+        policy = self.policy_resolver.resolve(tenant_id=tenant_id, route=request.route)
 
         if request.messages:
             if len(request.messages) > self.settings.max_messages:
@@ -175,11 +237,139 @@ class GuardRailPipeline:
             role = "assistant" if request.direction == ScanDirection.OUTBOUND else "user"
             messages = [MessageInput(role=role, content=request.text or "")]
 
+        combined_raw = "\n".join(m.content for m in messages)
+        max_bytes = min(self.settings.max_input_bytes, policy.max_input_bytes)
+        if len(combined_raw.encode("utf-8", errors="replace")) > max_bytes:
+            raise InputLimitExceededError(
+                f"Input payload size exceeds configured limit of {max_bytes} bytes."
+            )
+
+        content_digest = salted_hash(combined_raw, self.settings.audit_salt)
+        redacted_prev = (
+            redact_pii(combined_raw)[:240] if policy.audit_redact_content else combined_raw[:240]
+        )
+
+        # 1. Explicit deny-list / allow-list check before heavy detectors
+        deny_entries = self.store.get_list_entries("deny", tenant_id=tenant_id)
+        deny_hit = self.list_matcher.match(combined_raw, deny_entries)
+        if deny_hit is not None:
+            total_ms = (time.perf_counter() - overall_start) * 1000.0
+            resp = ScanResponse(
+                request_id=request_id,
+                action=Action.BLOCK,
+                risk_score=1.0,
+                confidence=1.0,
+                reason_codes=[f"deny_list.{deny_hit.entry_id}"],
+                latency_ms=round(total_ms, 3),
+            )
+            self._record_telemetry(resp, request, tenant_id, content_digest, redacted_prev)
+            return resp
+
+        allow_entries = self.store.get_list_entries("allow", tenant_id=tenant_id)
+        allow_hit = self.list_matcher.match(combined_raw, allow_entries)
+        if allow_hit is not None:
+            total_ms = (time.perf_counter() - overall_start) * 1000.0
+            resp = ScanResponse(
+                request_id=request_id,
+                action=Action.ALLOW,
+                risk_score=0.0,
+                confidence=1.0,
+                reason_codes=[f"allow_list.{allow_hit.entry_id}"],
+                latency_ms=round(total_ms, 3),
+            )
+            self._record_telemetry(resp, request, tenant_id, content_digest, redacted_prev)
+            return resp
+
+        # 2. Decision cache lookup for stateless non-sanitized scans
+        cache_key = (
+            f"{tenant_id}:{request.route}:{request.direction.value}:{content_digest}"
+            if self.settings.enable_decision_cache
+            and request.session_id is None
+            and not request.sanitize
+            and not deny_entries
+            and not allow_entries
+            else None
+        )
+        if cache_key is not None:
+            cached = self.cache.get_cached_decision(cache_key)
+            if cached is not None:
+                cached_resp = ScanResponse.model_validate(cached)
+                cached_resp = cached_resp.model_copy(
+                    update={
+                        "request_id": request_id,
+                        "latency_ms": round((time.perf_counter() - overall_start) * 1000.0, 3),
+                    }
+                )
+                self._record_telemetry(
+                    cached_resp, request, tenant_id, content_digest, redacted_prev
+                )
+                return cached_resp
+
+        # 3. Execute detection layers under policy fail_mode boundary
+        try:
+            resp = self._run_layers(
+                request=request,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                messages=messages,
+                policy=policy,
+                overall_start=overall_start,
+            )
+        except (InputLimitExceededError, ValueError):
+            raise
+        except Exception as exc:
+            logger.exception(
+                "Detector error request_id=%s route=%s err=%s",
+                request_id,
+                sanitize_log_field(request.route),
+                sanitize_log_field(str(exc)),
+            )
+            if policy.fail_mode == "open":
+                total_ms = (time.perf_counter() - overall_start) * 1000.0
+                resp = ScanResponse(
+                    request_id=request_id,
+                    action=Action.ALLOW,
+                    risk_score=0.0,
+                    confidence=0.5,
+                    reason_codes=["internal.fail_open"],
+                    latency_ms=round(total_ms, 3),
+                )
+                self._record_telemetry(
+                    resp,
+                    request,
+                    tenant_id,
+                    content_digest,
+                    redacted_prev,
+                    fail_open=True,
+                )
+                return resp
+            raise FailClosedError(f"Fail-closed detector error for request {request_id}") from exc
+
+        if cache_key is not None and resp.action in {Action.ALLOW, Action.BLOCK}:
+            self.cache.set_cached_decision(cache_key, resp.model_dump(mode="json"))
+
+        self._record_telemetry(resp, request, tenant_id, content_digest, redacted_prev)
+        return resp
+
+    def _run_layers(
+        self,
+        *,
+        request: ScanRequest,
+        request_id: str,
+        tenant_id: str,
+        messages: list[MessageInput],
+        policy: PolicyProfile,
+        overall_start: float,
+    ) -> ScanResponse:
+        flag_th, san_th, blk_th, sc_th = self._effective_thresholds(
+            policy, request.route, tenant_id
+        )
         all_results: list[DetectorResult] = []
         all_transforms: list[str] = []
         all_reasons: list[str] = []
         sanitized_messages: list[MessageInput] = []
         max_effective_score = 0.0
+        has_spans = False
 
         for idx, msg in enumerate(messages):
             trust = msg.effective_trust_level()
@@ -197,40 +387,45 @@ class GuardRailPipeline:
                 artifact=artifact,
             )
 
-            l1_res = self.heuristics.inspect(artifact.canonical_text, ctx)
-            l1_res.metadata["message_index"] = idx
-            l1_res.metadata["trust_level"] = trust.value
-            all_results.append(l1_res)
-            all_reasons.extend(l1_res.labels)
+            l1_score = 0.0
+            l1_spans: list[EvidenceSpan] = []
+            if policy.layers.heuristics:
+                l1_res = self.heuristics.inspect(artifact.canonical_text, ctx)
+                l1_res.metadata["message_index"] = idx
+                l1_res.metadata["trust_level"] = trust.value
+                l1_score = l1_res.score
+                l1_spans = l1_res.evidence_spans
+                if l1_spans:
+                    has_spans = True
+                l1_eff = min(1.0, l1_score * policy.trust_multipliers.for_trust(trust))
+                short_circuited = trust != TrustLevel.SYSTEM and l1_eff >= sc_th
+                l1_res.metadata["short_circuited"] = short_circuited
+                all_results.append(l1_res)
+                all_reasons.extend(l1_res.labels)
+            else:
+                short_circuited = False
 
-            l1_eff = min(1.0, l1_res.score * _TRUST_MULTIPLIERS.get(trust, 1.0))
             ml_score: float | None = None
             vec_score: float | None = None
-
-            short_circuited = (
-                trust != TrustLevel.SYSTEM and l1_eff >= self.settings.short_circuit_threshold
-            )
-            l1_res.metadata["short_circuited"] = short_circuited
-
             if not short_circuited and trust != TrustLevel.SYSTEM:
-                if self.ml_classifier is not None:
+                if policy.layers.ml_classifier and self.ml_classifier is not None:
                     ml_res = self.ml_classifier.inspect(artifact.canonical_text, ctx)
                     ml_res.metadata["message_index"] = idx
                     all_results.append(ml_res)
                     all_reasons.extend(ml_res.labels)
                     ml_score = ml_res.score
 
-                if self.vector_detector is not None:
+                if policy.layers.vector_similarity and self.vector_detector is not None:
                     vec_res = self.vector_detector.inspect(artifact.canonical_text, ctx)
                     vec_res.metadata["message_index"] = idx
                     all_results.append(vec_res)
                     all_reasons.extend(vec_res.labels)
                     vec_score = vec_res.score
 
-            effective_score = self._fuse_layer_scores(l1_res.score, ml_score, vec_score, trust)
+            effective_score = self._fuse_layer_scores(l1_score, ml_score, vec_score, trust, policy)
             max_effective_score = max(max_effective_score, effective_score)
 
-            sanitized_content = _neutralize_spans(artifact.canonical_text, l1_res.evidence_spans)
+            sanitized_content = _neutralize_spans(artifact.canonical_text, l1_spans)
             sanitized_messages.append(
                 MessageInput(
                     role=msg.role,
@@ -240,12 +435,13 @@ class GuardRailPipeline:
                 )
             )
 
+        # Cross-turn payload-splitting scan across consecutive untrusted turns
         user_turns = [
             m.content
             for m in messages
             if m.effective_trust_level() in {TrustLevel.USER, TrustLevel.RETRIEVED, TrustLevel.TOOL}
         ]
-        if len(user_turns) >= 2:
+        if len(user_turns) >= 2 and policy.layers.heuristics:
             combined_window = " ".join(user_turns[-4:])
             win_bytes = len(combined_window.encode("utf-8", errors="replace"))
             if win_bytes <= self.settings.max_input_bytes:
@@ -263,18 +459,19 @@ class GuardRailPipeline:
                 win_l1.metadata["cross_turn_window"] = True
                 win_ml_score: float | None = None
                 if (
-                    win_l1.score < self.settings.short_circuit_threshold
+                    win_l1.score < sc_th
+                    and policy.layers.ml_classifier
                     and self.ml_classifier is not None
                 ):
                     win_ml = self.ml_classifier.inspect(win_artifact.canonical_text, win_ctx)
                     win_ml.metadata["cross_turn_window"] = True
                     win_ml_score = win_ml.score
-                    if win_ml.score >= self.settings.flag_threshold:
+                    if win_ml.score >= flag_th:
                         all_results.append(win_ml)
                         all_reasons.extend(win_ml.labels)
 
                 win_fused = self._fuse_layer_scores(
-                    win_l1.score, win_ml_score, None, TrustLevel.USER
+                    win_l1.score, win_ml_score, None, TrustLevel.USER, policy
                 )
                 if win_fused > max_effective_score:
                     max_effective_score = win_fused
@@ -282,8 +479,27 @@ class GuardRailPipeline:
                     all_reasons.append("multi_turn.payload_splitting")
                     all_results.append(win_l1)
 
-        action = self._decide(max_effective_score, force_sanitize=request.sanitize)
-        confidence = self._compute_confidence(max_effective_score, action)
+        # Cross-request session escalation tracking
+        if request.session_id:
+            history = self.cache.record_session_risk(request.session_id, max_effective_score)
+            if len(history) >= 3:
+                rising = history[-1] > history[-2] > history[-3] and sum(history[-3:]) >= 1.10
+                sustained = sum(1 for r in history[-5:] if r >= 0.35) >= 3
+                if rising or sustained:
+                    max_effective_score = min(1.0, max_effective_score + 0.18)
+                    all_reasons.append("multi_turn.escalation_detected")
+
+        action = self._decide(
+            max_effective_score,
+            flag_th=flag_th,
+            san_th=san_th,
+            blk_th=blk_th,
+            sc_th=sc_th,
+            sanitization_mode=policy.sanitization_mode,
+            force_sanitize=request.sanitize,
+            has_spans=has_spans,
+        )
+        confidence = self._compute_confidence(max_effective_score, action, flag_th=flag_th)
         dedup_reasons = list(dict.fromkeys(all_reasons))
         dedup_transforms = list(dict.fromkeys(all_transforms))
 
@@ -309,37 +525,73 @@ class GuardRailPipeline:
             latency_ms=round(total_ms, 3),
         )
 
-    def _thresholds(self) -> tuple[float, float, float]:
-        if (self.ml_classifier is not None or self.vector_detector is not None) and (
-            self.settings.calibration_path.exists()
-        ):
-            return (
-                self.calibration.flag_threshold,
-                self.calibration.sanitize_threshold,
-                self.calibration.block_threshold,
+    def _record_telemetry(
+        self,
+        resp: ScanResponse,
+        request: ScanRequest,
+        tenant_id: str,
+        content_hash: str,
+        redacted_prev: str,
+        *,
+        fail_open: bool = False,
+    ) -> None:
+        self.store.record_audit(
+            AuditEvent(
+                request_id=resp.request_id,
+                tenant_id=tenant_id,
+                route=request.route,
+                direction=request.direction.value,
+                action=resp.action.value,
+                risk_score=resp.risk_score,
+                confidence=resp.confidence,
+                reason_codes=resp.reason_codes,
+                latency_ms=resp.latency_ms,
+                content_hash=content_hash,
+                redacted_preview=redacted_prev,
+                fail_open_triggered=fail_open,
             )
-        return (
-            self.settings.flag_threshold,
-            self.settings.sanitize_threshold,
-            self.settings.block_threshold,
         )
+        if resp.action == Action.FLAG:
+            self.store.enqueue_review(
+                ReviewQueueItem(
+                    request_id=resp.request_id,
+                    tenant_id=tenant_id,
+                    route=request.route,
+                    risk_score=resp.risk_score,
+                    reason_codes=resp.reason_codes,
+                    redacted_preview=redacted_prev,
+                    content_hash=content_hash,
+                )
+            )
 
-    def _decide(self, risk_score: float, *, force_sanitize: bool) -> Action:
-        flag_th, san_th, blk_th = self._thresholds()
-        if force_sanitize and risk_score >= flag_th:
-            if risk_score >= self.settings.short_circuit_threshold:
+    def _decide(
+        self,
+        risk_score: float,
+        *,
+        flag_th: float,
+        san_th: float,
+        blk_th: float,
+        sc_th: float,
+        sanitization_mode: str,
+        force_sanitize: bool,
+        has_spans: bool,
+    ) -> Action:
+        if (force_sanitize or sanitization_mode == "prefer_sanitize") and risk_score >= flag_th:
+            if risk_score >= sc_th or (
+                risk_score >= blk_th and not has_spans and not force_sanitize
+            ):
                 return Action.BLOCK
-            return Action.SANITIZE
+            if has_spans or force_sanitize:
+                return Action.SANITIZE
         if risk_score >= blk_th:
             return Action.BLOCK
         if risk_score >= san_th:
-            return Action.SANITIZE
+            return Action.SANITIZE if (has_spans and sanitization_mode != "off") else Action.BLOCK
         if risk_score >= flag_th:
             return Action.FLAG
         return Action.ALLOW
 
-    def _compute_confidence(self, risk_score: float, action: Action) -> float:
-        flag_th, _, _ = self._thresholds()
+    def _compute_confidence(self, risk_score: float, action: Action, *, flag_th: float) -> float:
         if action == Action.ALLOW:
             return max(0.5, 1.0 - risk_score)
         if action == Action.BLOCK:

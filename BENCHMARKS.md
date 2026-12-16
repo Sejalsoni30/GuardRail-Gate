@@ -8,6 +8,17 @@
 
 ---
 
+## Phase 3 Evaluation (With Policy Engine, Allow/Deny Lists, Decision Cache & Audit Persistence)
+
+**Command**:
+```bash
+python -m eval.run_eval --dataset eval/fixtures/smoke_dataset.jsonl
+```
+
+- **Smoke dataset (`40` samples)**: Precision `1.0000`, Recall `1.0000`, F1 `1.0000`, FPR `0.0000`, **p50 `6.571 ms`**, **p95 `18.531 ms`**, **p99 `23.216 ms`**, single-thread `90.7 req/s` (includes synchronous SQLite audit writes per request; async/batched audit flushing and multi-worker load tests follow in Phase 5).
+
+---
+
 ## Phase 2 Evaluation (Layers 0 + 1 + 2 INT8 ONNX Classifier + FAISS Index)
 
 **Model build & calibration command**:

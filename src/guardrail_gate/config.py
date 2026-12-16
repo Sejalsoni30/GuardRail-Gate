@@ -81,6 +81,19 @@ class Settings(BaseSettings):
     default_api_key: str = "grg-dev-key"
     audit_salt: str = "guardrail-gate-dev-salt"
 
+    # Storage & cache backends (SQLite + in-memory defaults; Redis/Postgres for production)
+    database_path: str = "guardrail_gate.db"
+    redis_url: str | None = None
+    enable_decision_cache: bool = True
+
+    # Reverse-proxy upstream settings
+    upstream_openai_url: str = "https://api.openai.com/v1/chat/completions"
+    upstream_anthropic_url: str = "https://api.anthropic.com/v1/messages"
+    upstream_api_key: str | None = None
+    upstream_timeout_sec: float = Field(default=30.0, ge=1.0, le=300.0)
+    allowed_upstream_hosts: list[str] = Field(default_factory=list)
+    block_private_upstream_ips: bool = True
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
