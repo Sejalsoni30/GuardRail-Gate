@@ -32,3 +32,21 @@ def test_yaml_and_json_configs_valid() -> None:
     dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "USER guardrail" in dockerfile
     assert "EXPOSE 8080" in dockerfile
+
+    vercel_df = (ROOT / "Dockerfile.vercel").read_text(encoding="utf-8")
+    assert "USER guardrail" in vercel_df
+    assert "EXPOSE 80" in vercel_df
+    assert "GUARDRAILGATE_DATABASE_PATH=/tmp/guardrail_gate.db" in vercel_df
+
+    dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+    assert "dashboard/node_modules/" in dockerignore
+
+    ci_cfg = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    assert {"quality-and-tests", "supply-chain", "dashboard-build"} <= set(ci_cfg["jobs"].keys())
+
+    logo_svg = (ROOT / "docs" / "logo.svg").read_text(encoding="utf-8")
+    assert "#F59E0B" in logo_svg
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "How GuardRail Gate Works" in readme
+    assert "Dockerfile.vercel" in readme

@@ -2,6 +2,13 @@
 
 All notable changes to GuardRail Gate are documented in this file.
 
+## [0.7.0] - 2026-12-16 (Hardening Phases 1–3)
+### Added & Fixed
+- **Phase 1 (PostgreSQL Storage Backend)**: Implemented `PostgresStore` and `create_store()` factory in `src/guardrail_gate/storage/store.py` parameterized across SQLite/Postgres dialects, wired `GUARDRAILGATE_DATABASE_URL` in `config.py`, `pipeline.py`, `.env.example`, and `deploy/docker-compose.yml`.
+- **Phase 2 (Proxy, SDK, CLI & API Hardening)**: Fixed non-dict message alignment across `proxy.py`, extracted `_build_scan_request` in `sdk.py`, added Anthropic `/v1/messages` outbound PII/risk sanitization parity in `routes_proxy.py`, and expanded proxy/SSE/CLI/SDK/API error tests (raising overall coverage above `91%`).
+- **Phase 3 (Packaging, Dashboard CI & Deployment Checks)**: Updated `pyproject.toml` to SPDX `license = "Apache-2.0"` (`setuptools>=77.0.0`) with `postgres` extra, added a `dashboard-build` CI job verifying design tokens + Vite/TypeScript build in `.github/workflows/ci.yml`, and expanded deployment manifest/doc validation tests.
+- Also previously completed on `main`: Warm-Dark/Amber design tokens + light toggle, Swagger UI OpenAPI auth & theme, CLI Rich styling, `Dockerfile.vercel` container config, `tokenizers >= 1.0.0` compatibility fix, and comprehensive `README.md`.
+
 ## [0.6.0] - 2026-12-16 (Phase 6)
 ### Added
 - Multi-stage non-root `deploy/Dockerfile`, `deploy/docker-compose.yml`, root `docker-compose.yml`, `deploy/prometheus.yml`, and Kubernetes Helm chart (`deploy/helm/guardrail-gate/`).

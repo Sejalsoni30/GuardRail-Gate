@@ -63,3 +63,27 @@ jobs:
         with:
           name: guardrail-gate-sbom
           path: sbom.cdx.json
+
+  dashboard-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install dashboard dependencies
+        run: npm ci
+
+      - name: Enforce design tokens (no hardcoded hex in TSX)
+        run: '! grep -En "#[0-9a-fA-F]{3,8}" src/*.tsx src/*.ts'
+
+      - name: Typecheck and build Vite bundle
+        run: npm run build
