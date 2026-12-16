@@ -52,7 +52,9 @@ interface ListItem {
 type TabKey = 'overview' | 'review' | 'scanner' | 'lists' | 'audit';
 
 export default function App() {
+  const [draftKey, setDraftKey] = useState('grg-dev-key');
   const [apiKey, setApiKey] = useState('grg-dev-key');
+  const [authPaused, setAuthPaused] = useState(false);
   const [tab, setTab] = useState<TabKey>('overview');
   const [ready, setReady] = useState<ReadinessInfo | null>(null);
   const [summary, setSummary] = useState<SummaryStats | null>(null);
@@ -85,21 +87,39 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
+      const rRes = await fetch('/readyz');
+      if (rRes.ok) setReady(await rRes.json());
+
+      if (!apiKey.trim()) {
+        setAuthPaused(true);
+        setErrorMsg('Enter your X-API-Key (local dev default: grg-dev-key) and click Connect.');
+        return;
+      }
+
+      // Probe summary first so an invalid key pauses cleanly instead of spamming 401 across 5 endpoints.
+      const sRes = await fetch('/v1/metrics/summary', { headers: authHeaders });
+      if (sRes.status === 401 || sRes.status === 403) {
+        setAuthPaused(true);
+        setErrorMsg(
+          `Authentication rejected (HTTP ${sRes.status}). Enter a valid X-API-Key (default: grg-dev-key) and click Connect.`
+        );
+        return;
+      }
+      if (!sRes.ok) {
+        setErrorMsg(`API error: HTTP ${sRes.status}`);
+        return;
+      }
+
+      setAuthPaused(false);
       setErrorMsg(null);
-      const [rRes, sRes, qRes, aRes, dRes, alRes] = await Promise.all([
-        fetch('/readyz'),
-        fetch('/v1/metrics/summary', { headers: authHeaders }),
+      setSummary(await sRes.json());
+
+      const [qRes, aRes, dRes, alRes] = await Promise.all([
         fetch('/v1/review-queue?status=pending&limit=50', { headers: authHeaders }),
         fetch('/v1/audit?limit=40', { headers: authHeaders }),
         fetch('/v1/lists/deny', { headers: authHeaders }),
         fetch('/v1/lists/allow', { headers: authHeaders }),
       ]);
-      if (rRes.ok) setReady(await rRes.json());
-      if (!sRes.ok) {
-        setErrorMsg(`Auth or API error: HTTP ${sRes.status}`);
-        return;
-      }
-      setSummary(await sRes.json());
       if (qRes.ok) setReviews(await qRes.json());
       if (aRes.ok) setAudits(await aRes.json());
       if (dRes.ok) setDenyList(await dRes.json());
@@ -107,13 +127,22 @@ export default function App() {
     } catch (err) {
       setErrorMsg(String(err));
     }
-  }, [authHeaders]);
+  }, [apiKey, authHeaders]);
 
   useEffect(() => {
     refreshAll();
+    if (authPaused) return;
     const timer = setInterval(refreshAll, 4000);
     return () => clearInterval(timer);
-  }, [refreshAll]);
+  }, [refreshAll, authPaused]);
+
+  function handleConnect() {
+    setAuthPaused(false);
+    setApiKey(draftKey.trim());
+    if (draftKey.trim() === apiKey) {
+      void refreshAll();
+    }
+  }
 
   const latencyBuckets = useMemo(() => {
     const bins = [
@@ -191,12 +220,18 @@ export default function App() {
         </div>
         <div className="controls">
           <input
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
+            type="text"
+            value={draftKey}
+            onChange={(e) => setDraftKey(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleConnect();
+            }}
+            autoComplete="off"
+            spellCheck={false}
             aria-label="API Key"
-            placeholder="X-API-Key"
+            placeholder="X-API-Key (dev: grg-dev-key)"
           />
+          <button onClick={handleConnect}>Connect</button>
           <button className="ghost" onClick={refreshAll}>
             Refresh
           </button>
