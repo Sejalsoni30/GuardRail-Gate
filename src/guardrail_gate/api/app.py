@@ -4,8 +4,9 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security, status
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
 from guardrail_gate import __version__
@@ -19,11 +20,24 @@ from guardrail_gate.observability import configure_json_logging, render_promethe
 from guardrail_gate.pipeline import FailClosedError, GuardRailPipeline
 from guardrail_gate.policies import TenantConfig
 
+_API_KEY_SCHEME = APIKeyHeader(name="X-API-Key", auto_error=False)
+_BEARER_SCHEME = HTTPBearer(auto_error=False)
+
+_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#0b1020"/>'
+    '<path d="M32 10L50 18v14c0 12-7.8 20.4-18 24-10.2-3.6-18-12-18-24V18l18-8z" '
+    'fill="#1d4ed8" stroke="#60a5fa" stroke-width="3"/>'
+    '<path d="M24 32l6 6 11-12" fill="none" stroke="#e2e8f0" stroke-width="4" '
+    'stroke-linecap="round" stroke-linejoin="round"/>'
+    "</svg>"
+)
+
 
 def _verify_tenant_and_rate_limit(
     request: Request,
-    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
-    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_api_key: Annotated[str | None, Security(_API_KEY_SCHEME)] = None,
+    bearer: Annotated[HTTPAuthorizationCredentials | None, Security(_BEARER_SCHEME)] = None,
 ) -> TenantConfig:
     cfg: Settings = request.app.state.settings
     pipeline: GuardRailPipeline = request.app.state.pipeline
@@ -37,8 +51,8 @@ def _verify_tenant_and_rate_limit(
             )
     else:
         candidate = x_api_key
-        if not candidate and authorization and authorization.lower().startswith("bearer "):
-            candidate = authorization[7:].strip()
+        if not candidate and bearer is not None and bearer.credentials:
+            candidate = bearer.credentials.strip()
         if not candidate:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -114,6 +128,10 @@ def create_app(
     assets_dir = dashboard_dist / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="dashboard-assets")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def landing_page() -> Response:

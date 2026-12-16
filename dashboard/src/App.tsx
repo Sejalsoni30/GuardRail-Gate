@@ -70,6 +70,7 @@ export default function App() {
   );
   const [scanDirection, setScanDirection] = useState<'inbound' | 'outbound'>('inbound');
   const [scanSanitize, setScanSanitize] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<Record<string, unknown> | null>(null);
 
   // List creation state
@@ -163,49 +164,94 @@ export default function App() {
   }, [audits]);
 
   async function resolveReview(itemId: string, resolution: 'approve_benign' | 'confirm_attack') {
-    await fetch(`/v1/review-queue/${itemId}/resolve`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ resolution, notes: 'Resolved in dashboard' }),
-    });
-    await refreshAll();
+    try {
+      const res = await fetch(`/v1/review-queue/${itemId}/resolve`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ resolution, notes: 'Resolved in dashboard' }),
+      });
+      if (!res.ok) {
+        setErrorMsg(`Review resolution failed: HTTP ${res.status}`);
+        return;
+      }
+      await refreshAll();
+    } catch (err) {
+      setErrorMsg(`Review resolution failed: ${String(err)}`);
+    }
   }
 
   async function handleScan() {
-    const res = await fetch('/v1/scan', {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        text: scanText,
-        direction: scanDirection,
-        sanitize: scanSanitize,
-      }),
-    });
-    setScanResult(await res.json());
-    await refreshAll();
+    setScanning(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/v1/scan', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          text: scanText,
+          direction: scanDirection,
+          sanitize: scanSanitize,
+        }),
+      });
+      const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        const detail =
+          payload && typeof payload.detail === 'string'
+            ? payload.detail
+            : `HTTP ${res.status}`;
+        setErrorMsg(`Scan failed: ${detail}`);
+        if (res.status === 401 || res.status === 403) {
+          setAuthPaused(true);
+        }
+        if (payload) setScanResult(payload);
+        return;
+      }
+      setScanResult(payload);
+      await refreshAll();
+    } catch (err) {
+      setErrorMsg(`Scan request failed: ${String(err)}`);
+    } finally {
+      setScanning(false);
+    }
   }
 
   async function handleAddList() {
     if (!newPattern.trim()) return;
-    await fetch(`/v1/lists/${newListType}`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        pattern: newPattern.trim(),
-        match_type: newMatchType,
-        reason: 'Added via dashboard',
-      }),
-    });
-    setNewPattern('');
-    await refreshAll();
+    try {
+      const res = await fetch(`/v1/lists/${newListType}`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          pattern: newPattern.trim(),
+          match_type: newMatchType,
+          reason: 'Added via dashboard',
+        }),
+      });
+      if (!res.ok) {
+        setErrorMsg(`Failed to add list entry: HTTP ${res.status}`);
+        return;
+      }
+      setNewPattern('');
+      await refreshAll();
+    } catch (err) {
+      setErrorMsg(`Failed to add list entry: ${String(err)}`);
+    }
   }
 
   async function handleDeleteList(listType: 'allow' | 'deny', entryId: string) {
-    await fetch(`/v1/lists/${listType}/${entryId}`, {
-      method: 'DELETE',
-      headers: authHeaders,
-    });
-    await refreshAll();
+    try {
+      const res = await fetch(`/v1/lists/${listType}/${entryId}`, {
+        method: 'DELETE',
+        headers: authHeaders,
+      });
+      if (!res.ok) {
+        setErrorMsg(`Failed to delete list entry: HTTP ${res.status}`);
+        return;
+      }
+      await refreshAll();
+    } catch (err) {
+      setErrorMsg(`Failed to delete list entry: ${String(err)}`);
+    }
   }
 
   const maxReason = Math.max(1, ...(summary?.top_reasons.map((r) => r.count) ?? [1]));
@@ -407,7 +453,9 @@ export default function App() {
               />
               Sanitize suspicious spans
             </label>
-            <button onClick={handleScan}>Run Scan</button>
+            <button onClick={handleScan} disabled={scanning}>
+              {scanning ? 'Scanning...' : 'Run Scan'}
+            </button>
           </div>
           <textarea
             rows={4}

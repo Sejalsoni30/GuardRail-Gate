@@ -27,6 +27,16 @@ def test_health_and_readiness() -> None:
     assert r.status_code == 200
     assert r.json()["rule_count"] >= 15
 
+    fav = client.get("/favicon.ico")
+    assert fav.status_code == 200
+    assert "image/svg+xml" in fav.headers["content-type"]
+
+    schema = client.get("/openapi.json")
+    assert schema.status_code == 200
+    schemes = schema.json()["components"]["securitySchemes"]
+    assert "APIKeyHeader" in schemes
+    assert "HTTPBearer" in schemes
+
 
 def test_auth_required_and_scan_flow() -> None:
     client = _client(require_key=True)
