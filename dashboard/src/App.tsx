@@ -55,6 +55,11 @@ export default function App() {
   const [draftKey, setDraftKey] = useState('grg-dev-key');
   const [apiKey, setApiKey] = useState('grg-dev-key');
   const [authPaused, setAuthPaused] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>('overview');
   const [ready, setReady] = useState<ReadinessInfo | null>(null);
   const [summary, setSummary] = useState<SummaryStats | null>(null);
@@ -86,63 +91,115 @@ export default function App() {
     [apiKey]
   );
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const rRes = await fetch('/readyz');
-      if (rRes.ok) setReady(await rRes.json());
-
-      if (!apiKey.trim()) {
-        setAuthPaused(true);
-        setErrorMsg('Enter your X-API-Key (local dev default: grg-dev-key) and click Connect.');
-        return;
+  const syncWithKey = useCallback(
+    async (keyToUse: string, mode: 'poll' | 'connect' | 'refresh' = 'poll') => {
+      const trimmedKey = keyToUse.trim();
+      if (mode === 'connect') {
+        setConnecting(true);
+      } else if (mode === 'refresh') {
+        setRefreshing(true);
       }
 
-      // Probe summary first so an invalid key pauses cleanly instead of spamming 401 across 5 endpoints.
-      const sRes = await fetch('/v1/metrics/summary', { headers: authHeaders });
-      if (sRes.status === 401 || sRes.status === 403) {
-        setAuthPaused(true);
-        setErrorMsg(
-          `Authentication rejected (HTTP ${sRes.status}). Enter a valid X-API-Key (default: grg-dev-key) and click Connect.`
-        );
-        return;
-      }
-      if (!sRes.ok) {
-        setErrorMsg(`API error: HTTP ${sRes.status}`);
-        return;
-      }
+      try {
+        const rRes = await fetch('/readyz', { cache: 'no-store' });
+        if (rRes.ok) {
+          setReady(await rRes.json());
+        }
 
-      setAuthPaused(false);
-      setErrorMsg(null);
-      setSummary(await sRes.json());
+        if (!trimmedKey) {
+          setConnected(false);
+          setAuthPaused(true);
+          setStatusNotice(null);
+          setErrorMsg('Enter your X-API-Key (local dev default: grg-dev-key) and click Connect.');
+          return;
+        }
 
-      const [qRes, aRes, dRes, alRes] = await Promise.all([
-        fetch('/v1/review-queue?status=pending&limit=50', { headers: authHeaders }),
-        fetch('/v1/audit?limit=40', { headers: authHeaders }),
-        fetch('/v1/lists/deny', { headers: authHeaders }),
-        fetch('/v1/lists/allow', { headers: authHeaders }),
-      ]);
-      if (qRes.ok) setReviews(await qRes.json());
-      if (aRes.ok) setAudits(await aRes.json());
-      if (dRes.ok) setDenyList(await dRes.json());
-      if (alRes.ok) setAllowList(await alRes.json());
-    } catch (err) {
-      setErrorMsg(String(err));
-    }
-  }, [apiKey, authHeaders]);
+        const headers = {
+          'Content-Type': 'application/json',
+          'X-API-Key': trimmedKey,
+        };
+
+        // Probe summary first so an invalid key pauses cleanly instead of spamming 401 across 5 endpoints.
+        const sRes = await fetch('/v1/metrics/summary', { headers, cache: 'no-store' });
+        if (sRes.status === 401 || sRes.status === 403) {
+          setConnected(false);
+          setAuthPaused(true);
+          setStatusNotice(null);
+          setErrorMsg(
+            `Authentication rejected (HTTP ${sRes.status}). Enter a valid X-API-Key (default: grg-dev-key) and click Connect.`
+          );
+          return;
+        }
+        if (!sRes.ok) {
+          setConnected(false);
+          setStatusNotice(null);
+          setErrorMsg(`API error: HTTP ${sRes.status}`);
+          return;
+        }
+
+        setAuthPaused(false);
+        setConnected(true);
+        setErrorMsg(null);
+        setSummary(await sRes.json());
+
+        const [qRes, aRes, dRes, alRes] = await Promise.all([
+          fetch('/v1/review-queue?status=pending&limit=50', { headers, cache: 'no-store' }),
+          fetch('/v1/audit?limit=40', { headers, cache: 'no-store' }),
+          fetch('/v1/lists/deny', { headers, cache: 'no-store' }),
+          fetch('/v1/lists/allow', { headers, cache: 'no-store' }),
+        ]);
+        if (qRes.ok) setReviews(await qRes.json());
+        if (aRes.ok) setAudits(await aRes.json());
+        if (dRes.ok) setDenyList(await dRes.json());
+        if (alRes.ok) setAllowList(await alRes.json());
+
+        const syncedTime = new Date().toLocaleTimeString();
+        setLastSyncedAt(syncedTime);
+        if (mode === 'connect') {
+          setStatusNotice(`Connected to GuardRail Gate at ${syncedTime}.`);
+        } else if (mode === 'refresh') {
+          setStatusNotice(`Dashboard refreshed at ${syncedTime}.`);
+        } else {
+          setStatusNotice(null);
+        }
+      } catch (err) {
+        setConnected(false);
+        setStatusNotice(null);
+        setErrorMsg(`Connection failed: ${String(err)}`);
+      } finally {
+        if (mode === 'connect') {
+          setConnecting(false);
+        } else if (mode === 'refresh') {
+          setRefreshing(false);
+        }
+      }
+    },
+    []
+  );
+
+  const refreshAll = useCallback(() => syncWithKey(apiKey, 'poll'), [syncWithKey, apiKey]);
 
   useEffect(() => {
-    refreshAll();
+    void refreshAll();
     if (authPaused) return;
-    const timer = setInterval(refreshAll, 4000);
+    const timer = setInterval(() => {
+      void refreshAll();
+    }, 4000);
     return () => clearInterval(timer);
   }, [refreshAll, authPaused]);
 
   function handleConnect() {
-    setAuthPaused(false);
-    setApiKey(draftKey.trim());
-    if (draftKey.trim() === apiKey) {
-      void refreshAll();
+    const nextKey = draftKey.trim();
+    setApiKey(nextKey);
+    void syncWithKey(nextKey, 'connect');
+  }
+
+  function handleRefresh() {
+    const activeKey = draftKey.trim() || apiKey;
+    if (activeKey !== apiKey) {
+      setApiKey(activeKey);
     }
+    void syncWithKey(activeKey, 'refresh');
   }
 
   const latencyBuckets = useMemo(() => {
@@ -277,17 +334,37 @@ export default function App() {
             aria-label="API Key"
             placeholder="X-API-Key (dev: grg-dev-key)"
           />
-          <button onClick={handleConnect}>Connect</button>
-          <button className="ghost" onClick={refreshAll}>
-            Refresh
+          <button type="button" onClick={handleConnect} disabled={connecting}>
+            {connecting ? 'Connecting...' : 'Connect'}
           </button>
-          <a href="/docs" target="_blank" rel="noreferrer">
-            <button className="ghost">OpenAPI</button>
+          <button type="button" className="ghost" onClick={handleRefresh} disabled={refreshing}>
+            {refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+          <a className="btn-link ghost" href="/docs" target="_blank" rel="noreferrer">
+            OpenAPI
           </a>
-          <a href="/metrics" target="_blank" rel="noreferrer">
-            <button className="ghost">/metrics</button>
+          <a className="btn-link ghost" href="/metrics" target="_blank" rel="noreferrer">
+            /metrics
           </a>
         </div>
+      </div>
+
+      <div className="status-bar">
+        <span className={`badge ${connected ? 'allow' : 'block'}`}>
+          {connecting
+            ? 'Connecting'
+            : connected
+              ? 'Connected'
+              : authPaused
+                ? 'Auth Required'
+                : 'Offline'}
+        </span>
+        <span>
+          {statusNotice ||
+            (lastSyncedAt
+              ? `Auto-refresh active · Last synced ${lastSyncedAt}`
+              : 'Waiting for first sync...')}
+        </span>
       </div>
 
       {errorMsg && (

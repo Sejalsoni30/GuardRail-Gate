@@ -75,13 +75,43 @@ button {
   border-radius: 8px;
   padding: 8px 14px;
   font-weight: 600;
+  font-size: 0.86rem;
   cursor: pointer;
 }
 
-button.ghost {
+button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+button:hover:not(:disabled),
+.btn-link:hover {
+  filter: brightness(1.08);
+}
+
+button.ghost,
+.btn-link.ghost {
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 0.86rem;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: -8px 0 16px;
+  font-size: 0.85rem;
+  color: var(--muted);
 }
 
 button.ok {
