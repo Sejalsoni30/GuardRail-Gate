@@ -140,3 +140,35 @@ def test_pipeline_short_circuit_and_l2_escalation(tmp_path: Path) -> None:
     # Verify default CalibrationParams fallback when path missing
     cal_default = CalibrationParams.from_json(tmp_path / "nonexistent.json")
     assert cal_default.temperature == 1.0
+
+
+def test_tokenizer_compat_v1_compile_lookup(tmp_path: Path) -> None:
+    """Ensure tokenizers >= 1.0.0 compiled token lookup resolves [PAD] and [UNK] IDs."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from guardrail_gate.detectors.tokenizer_compat import load_fast_tokenizer
+
+    compiled_tok = SimpleNamespace(
+        token_to_id=lambda tok: {"[PAD]": 0, "[UNK]": 1}.get(tok),
+        encode=lambda text: SimpleNamespace(ids=[1], attention_mask=[1]),
+        encode_batch=lambda items: [],
+    )
+    builder_tok = SimpleNamespace(
+        truncation=None,
+        padding=None,
+        compile=lambda: compiled_tok,
+    )
+    fake_mod = SimpleNamespace(
+        Tokenizer=SimpleNamespace(from_file=lambda _p: builder_tok),
+        Truncation=lambda max_length: ("trunc", max_length),
+        Padding=lambda pad_id, pad_token: ("pad", pad_id, pad_token),
+    )
+
+    with patch.dict("sys.modules", {"tokenizers": fake_mod}):
+        handle = load_fast_tokenizer(tmp_path / "tok.json", max_length=32)
+
+    assert handle.pad_id == 0
+    assert handle.unk_id == 1
+    assert builder_tok.truncation == ("trunc", 32)
+    assert builder_tok.padding == ("pad", 0, "[PAD]")

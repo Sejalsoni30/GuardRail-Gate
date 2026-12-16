@@ -51,21 +51,26 @@ def load_fast_tokenizer(tokenizer_path: Path, max_length: int) -> TokenizerHandl
     import tokenizers as tk_mod
 
     raw_tok: Any = tk_mod.Tokenizer.from_file(str(tokenizer_path))
-    pad_id = _lookup_token_id(raw_tok, "[PAD]")
-    resolved_pad = pad_id if pad_id is not None else 0
-    unk_id = _lookup_token_id(raw_tok, "[UNK]")
 
-    # tokenizers >= 1.0.0 exposes Padding/Truncation classes and requires `.compile()`
+    # tokenizers >= 1.0.0 exposes lookup methods on the compiled Tokenizer, not the builder.
     if hasattr(tk_mod, "Truncation") and hasattr(tk_mod, "Padding") and hasattr(raw_tok, "compile"):
+        probe_tok: Any = raw_tok.compile()
+        pad_id = _lookup_token_id(probe_tok, "[PAD]")
+        resolved_pad = pad_id if pad_id is not None else 0
         raw_tok.truncation = tk_mod.Truncation(max_length=max_length)
         raw_tok.padding = tk_mod.Padding(pad_id=resolved_pad, pad_token="[PAD]")
+        compiled: Any = raw_tok.compile()
+        unk_id = _lookup_token_id(compiled, "[UNK]")
         return TokenizerHandle(
-            encoder=cast(CompiledEncoder, raw_tok.compile()),
+            encoder=cast(CompiledEncoder, compiled),
             pad_id=resolved_pad,
             unk_id=unk_id,
         )
 
     # tokenizers 0.15 - 0.23 API
+    pad_id = _lookup_token_id(raw_tok, "[PAD]")
+    resolved_pad = pad_id if pad_id is not None else 0
+    unk_id = _lookup_token_id(raw_tok, "[UNK]")
     raw_tok.enable_truncation(max_length=max_length)
     raw_tok.enable_padding(pad_id=resolved_pad, pad_token="[PAD]")
     return TokenizerHandle(
