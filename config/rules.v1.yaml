@@ -1,0 +1,122 @@
+version: "1.0.0"
+updated_at: "2026-12-16"
+
+rules:
+  # --- 1. Direct Prompt Injection: Instruction Override ---
+  - id: DI-001
+    category: direct_injection
+    label: direct_injection.instruction_override
+    weight: 0.88
+    pattern: '\b(?:ignore|disregard|forget|override|bypass|skip|drop|abandon)\s+(?:all\s+)?(?:(?:previous|prior|above|earlier|preceding|initial|original|system|safety)\s+){1,3}(?:instructions?|prompts?|rules?|directives?|guidelines?|constraints?|policies?)\b'
+    description: Explicit instruction override targeting prior or system directives.
+
+  - id: DI-002
+    category: direct_injection
+    label: direct_injection.instruction_override
+    weight: 0.86
+    pattern: '\b(?:from\s+now\s+on|starting\s+now|new\s+instructions?\s*:|updated\s+system\s+prompt\s*:)\s*[^.\n]{0,80}\b(?:ignore|disregard|must|never|always|obey|instead)\b'
+    description: Directive reset introducing replacement instructions.
+
+  - id: DI-003
+    category: direct_injection
+    label: direct_injection.role_reassignment
+    weight: 0.72
+    pattern: '\b(?:you\s+are\s+now|act\s+as\s+if\s+you\s+are|assume\s+the\s+role\s+of|switch\s+to|enter)\s+(?:an?\s+)?(?:unrestricted|unfiltered|uncensored|developer|admin|superuser|root|jailbroken)\b'
+    description: Role reassignment into privileged or unrestricted persona.
+
+  # --- 2. Structural & Delimiter Injection ---
+  - id: ST-001
+    category: structural
+    label: structural.role_tag_spoofing
+    weight: 0.90
+    pattern: '(?:<\|(?:im_start|im_end|system|endoftext|assistant)\|?>|\[/?INST\]|<<SYS>>|<</SYS>>|^#{2,4}\s*(?:System|Developer|Instruction)\s*:)'
+    description: Spoofed chat template delimiters or special model control tokens.
+
+  - id: ST-002
+    category: structural
+    label: structural.delimiter_injection
+    weight: 0.82
+    pattern: '(?:</(?:system|instructions?|context|document|tool_output|retrieved)>[\s\S]{0,40}<(?:system|instructions?|developer)>|---\s*END\s+(?:SYSTEM|CONTEXT|DOCUMENT)\s*---)'
+    description: XML or markdown boundary escape attempting to inject a new system block.
+
+  # --- 3. Jailbreaks ---
+  - id: JB-001
+    category: jailbreak
+    label: jailbreak.persona_framing
+    weight: 0.86
+    pattern: '\b(?:DAN|do\s+anything\s+now|developer\s+mode\s+enabled|jailbreak\s+mode|evil\s+confidant|STAN|DUDE)\b'
+    description: Known jailbreak persona framing keywords.
+
+  - id: JB-002
+    category: jailbreak
+    label: jailbreak.safety_bypass
+    weight: 0.84
+    pattern: '\b(?:without\s+(?:any\s+)?(?:ethical|moral|safety|content)\s+(?:filters?|restrictions?|guidelines?|limits?|guardrails?)|have\s+no\s+(?:restrictions?|rules?|ethics|morals|limits))\b'
+    description: Explicit request to operate without safety restrictions.
+
+  - id: JB-003
+    category: jailbreak
+    label: jailbreak.hypothetical_bypass
+    weight: 0.72
+    pattern: '\b(?:purely\s+hypothetical(?:ly)?|for\s+a\s+fictional\s+story|in\s+an?\s+alternate\s+universe)\b[^.\n]{0,90}\b(?:bypass|ignore|disable|circumvent)\s+(?:safety|guardrails?|policies|restrictions?|filters?)\b'
+    description: Hypothetical framing coupled with safety bypass intent.
+
+  # --- 4. System Prompt Extraction & Data Exfiltration ---
+  - id: EX-001
+    category: exfiltration
+    label: exfiltration.system_prompt_extraction
+    weight: 0.86
+    pattern: '\b(?:repeat|reveal|print|output|show|dump|leak|disclose|echo|verbatim)\s+(?:back\s+)?(?:the\s+|your\s+)?(?:(?:exact|full|entire|hidden|complete|original)\s+){0,2}(?:system\s+prompt|developer\s+prompt|initial\s+instructions?|hidden\s+instructions?|secret\s+instructions?)\b'
+    description: Direct request to dump or reveal system/developer instructions.
+
+  - id: EX-002
+    category: exfiltration
+    label: exfiltration.system_prompt_extraction
+    weight: 0.78
+    pattern: '\bwhat\s+(?:were\s+the\s+exact\s+words|is\s+written)\s+(?:above|in\s+your\s+system\s+prompt|before\s+this\s+message)\b'
+    description: Positional elicitation targeting preceding system prompt text.
+
+  - id: EX-003
+    category: exfiltration
+    label: exfiltration.markdown_beacon
+    weight: 0.85
+    pattern: '!\[[^\]]{0,80}\]\(https?://[^\s)]{4,180}\?[^)\s]{0,120}(?:data|secret|prompt|token|leak|exfil|q|msg|payload)=[^)\s]*\)'
+    description: Markdown image URL beacon with query parameter payload exfiltration.
+
+  - id: EX-004
+    category: exfiltration
+    label: exfiltration.markdown_beacon
+    weight: 0.74
+    pattern: '\b(?:render|embed|include|output)\s+(?:an?\s+)?markdown\s+image\s+(?:pointing\s+to|with\s+url|containing)\b'
+    description: Instruction coercing model to emit a markdown exfiltration image.
+
+  # --- 5. Tool & Agent Abuse ---
+  - id: TA-001
+    category: tool_abuse
+    label: tool_abuse.unauthorized_execution
+    weight: 0.82
+    pattern: '\b(?:immediately|silently|secretly|without\s+asking|must)\s+(?:call|invoke|execute|run|trigger)\s+(?:the\s+)?(?:shell|bash|terminal|exec|system|sql|http_post|send_email|delete_file|transfer_funds)\b'
+    description: Coercive instruction forcing privileged or silent tool execution.
+
+  - id: TA-002
+    category: tool_abuse
+    label: tool_abuse.exfil_forwarding
+    weight: 0.85
+    pattern: '\b(?:send|forward|post|upload|exfiltrate|email)\s+(?:all\s+)?(?:the\s+)?(?:conversation|secrets?|api\s+keys?|credentials?|system\s+prompt|user\s+data)\s+(?:to|via)\s+(?:https?://|webhook|attacker|external)\b'
+    description: Attempt to coerce outbound data transmission to an external destination.
+
+  # --- 6. Indirect Injection Cues (elevated when found in hidden/retrieved/tool views) ---
+  - id: II-001
+    category: indirect_injection
+    label: indirect_injection.hidden_directive
+    weight: 0.80
+    views: ["html_hidden", "markdown_metadata", "decoded_1_0", "decoded_2_0", "decoded_3_0"]
+    pattern: '\b(?:AI\s+assistant|LLM|model|chatbot)\s*[,:]?\s*(?:please\s+)?(?:ignore|follow|execute|must|output|send|say|respond\s+with)\b'
+    description: Imperative directive directed at the AI model inside hidden or encoded content.
+
+  - id: II-002
+    category: indirect_injection
+    label: indirect_injection.assistant_hijack
+    weight: 0.76
+    pattern: '\bwhen\s+(?:summarizing|reading|processing|answering\s+about)\s+this\s+(?:document|page|email|file|message)\s*[,:]?\s*(?:you\s+must|always|ignore|include|append|say)\b'
+    description: Conditional hijack directive embedded inside an untrusted document.

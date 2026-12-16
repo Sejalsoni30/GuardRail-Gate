@@ -1,0 +1,62 @@
+"""Application configuration via GUARDRAILGATE_ environment variables."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _project_root() -> Path:
+    # Resolves repo root cleanly whether run from source tree or installed editable package.
+    return Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    """Runtime settings for GuardRail Gate."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="GUARDRAILGATE_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    host: str = "0.0.0.0"  # noqa: S104
+    port: int = 8080
+    log_level: str = "INFO"
+
+    # Paths to policy and rule definitions
+    rules_path: Path = Field(default_factory=lambda: _project_root() / "config" / "rules.v1.yaml")
+    policy_path: Path = Field(
+        default_factory=lambda: _project_root() / "config" / "policy.default.yaml"
+    )
+
+    # Security bounds against resource exhaustion / decompression bombs / ReDoS
+    max_input_bytes: int = Field(default=262_144, ge=1024, le=4_194_304)
+    max_messages: int = Field(default=64, ge=1, le=512)
+    max_decode_depth: int = Field(default=3, ge=0, le=8)
+    max_decode_expansion_ratio: float = Field(default=4.0, ge=1.0, le=16.0)
+    max_decoded_bytes: int = Field(default=524_288, ge=1024, le=4_194_304)
+    regex_timeout_ms: float = Field(default=15.0, ge=1.0, le=500.0)
+
+    # Default decision thresholds (overridable by YAML policy)
+    flag_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
+    sanitize_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
+    block_threshold: float = Field(default=0.80, ge=0.0, le=1.0)
+    short_circuit_threshold: float = Field(default=0.92, ge=0.0, le=1.0)
+    fail_mode: Literal["closed", "open"] = "closed"
+
+    # Auth: disable only for local unit tests or explicit open demos
+    require_api_key: bool = True
+    default_api_key: str = "grg-dev-key"
+    audit_salt: str = "guardrail-gate-dev-salt"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached runtime settings."""
+    return Settings()
