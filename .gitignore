@@ -1,0 +1,49 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Testing, linting, typing, coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local SQLite / runtime data
+*.db
+*.sqlite
+*.sqlite3
+logs/
+
+# Large downloaded datasets & local model weights (keep small fixtures tracked)
+eval/datasets/downloaded/
+models/downloaded/
+*.onnx
+*.onnx.data
+*.bin
+*.safetensors
+*.faiss
+
+# Node / frontend
+node_modules/
+dashboard/node_modules/
+dashboard/dist/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

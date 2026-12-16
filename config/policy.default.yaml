@@ -1,0 +1,63 @@
+version: "1.0"
+
+default_policy:
+  fail_mode: closed
+  sanitization_mode: fallback_block
+  thresholds:
+    flag: 0.45
+    sanitize: 0.65
+    block: 0.80
+    short_circuit_block: 0.92
+    escalate_low: 0.42
+    escalate_high: 0.78
+  layers:
+    normalizer: true
+    heuristics: true
+    ml_classifier: true
+    vector_similarity: true
+    llm_judge: false
+    context_controls: true
+    output_firewall: true
+  trust_multipliers:
+    system: 0.25
+    user: 1.0
+    retrieved: 1.25
+    tool: 1.30
+    assistant: 0.60
+  spotlight_untrusted: true
+  inject_canary: true
+  redact_pii_output: true
+  audit_redact_content: true
+  max_input_bytes: 262144
+
+routes:
+  rag_strict:
+    fail_mode: closed
+    sanitization_mode: prefer_sanitize
+    spotlight_untrusted: true
+    inject_canary: true
+    thresholds:
+      flag: 0.40
+      sanitize: 0.58
+      block: 0.78
+      short_circuit_block: 0.90
+      escalate_low: 0.40
+      escalate_high: 0.76
+  permissive_chat:
+    fail_mode: open
+    sanitization_mode: prefer_sanitize
+    thresholds:
+      flag: 0.55
+      sanitize: 0.72
+      block: 0.88
+      short_circuit_block: 0.95
+      escalate_low: 0.50
+      escalate_high: 0.86
+
+tenants:
+  default:
+    tenant_id: default
+    name: Default Local Tenant
+    # SHA-256 of development key "grg-dev-key" (override via env in production)
+    api_key_hash: "61aa3255346ef678a82bac08941bab39dcb580e66dec12855d0ad2cbe9c93af4"
+    rate_limit_rpm: 12000

@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://guardrailgate.dev/schemas/policy-v1.json",
+  "title": "GuardRail Gate Policy Configuration",
+  "type": "object",
+  "required": ["version", "default_policy"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$"
+    },
+    "default_policy": {
+      "$ref": "#/$defs/PolicyProfile"
+    },
+    "routes": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/RoutePolicyOverride"
+      }
+    },
+    "tenants": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/TenantConfig"
+      }
+    }
+  },
+  "$defs": {
+    "Thresholds": {
+      "type": "object",
+      "required": ["flag", "sanitize", "block"],
+      "additionalProperties": false,
+      "properties": {
+        "flag": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "sanitize": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "block": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "short_circuit_block": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "escalate_low": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "escalate_high": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+      }
+    },
+    "LayerToggles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "normalizer": { "type": "boolean", "default": true },
+        "heuristics": { "type": "boolean", "default": true },
+        "ml_classifier": { "type": "boolean", "default": true },
+        "vector_similarity": { "type": "boolean", "default": true },
+        "llm_judge": { "type": "boolean", "default": false },
+        "context_controls": { "type": "boolean", "default": true },
+        "output_firewall": { "type": "boolean", "default": true }
+      }
+    },
+    "TrustMultipliers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "system": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+        "user": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+        "retrieved": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+        "tool": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+        "assistant": { "type": "number", "minimum": 0.0, "maximum": 2.0 }
+      }
+    },
+    "PolicyProfile": {
+      "type": "object",
+      "required": ["fail_mode", "thresholds", "layers"],
+      "additionalProperties": false,
+      "properties": {
+        "fail_mode": {
+          "type": "string",
+          "enum": ["closed", "open"],
+          "default": "closed"
+        },
+        "sanitization_mode": {
+          "type": "string",
+          "enum": ["off", "prefer_sanitize", "fallback_block"],
+          "default": "fallback_block"
+        },
+        "thresholds": { "$ref": "#/$defs/Thresholds" },
+        "layers": { "$ref": "#/$defs/LayerToggles" },
+        "trust_multipliers": { "$ref": "#/$defs/TrustMultipliers" },
+        "spotlight_untrusted": { "type": "boolean", "default": true },
+        "inject_canary": { "type": "boolean", "default": true },
+        "redact_pii_output": { "type": "boolean", "default": true },
+        "audit_redact_content": { "type": "boolean", "default": true },
+        "max_input_bytes": { "type": "integer", "minimum": 1024, "maximum": 2097152 }
+      }
+    },
+    "RoutePolicyOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fail_mode": { "type": "string", "enum": ["closed", "open"] },
+        "sanitization_mode": { "type": "string", "enum": ["off", "prefer_sanitize", "fallback_block"] },
+        "thresholds": { "$ref": "#/$defs/Thresholds" },
+        "layers": { "$ref": "#/$defs/LayerToggles" },
+        "upstream_url": { "type": "string", "format": "uri" },
+        "spotlight_untrusted": { "type": "boolean" },
+        "inject_canary": { "type": "boolean" }
+      }
+    },
+    "TenantConfig": {
+      "type": "object",
+      "required": ["tenant_id", "api_key_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "tenant_id": { "type": "string" },
+        "name": { "type": "string" },
+        "api_key_hash": { "type": "string" },
+        "rate_limit_rpm": { "type": "integer", "minimum": 1 },
+        "policy": { "$ref": "#/$defs/RoutePolicyOverride" },
+        "routes": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/RoutePolicyOverride" }
+        }
+      }
+    }
+  }
+}

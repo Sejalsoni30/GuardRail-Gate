@@ -1,0 +1,427 @@
+openapi: 3.1.0
+info:
+  title: GuardRail Gate API
+  version: 0.1.0
+  description: >
+    Real-time prompt injection and jailbreak firewall providing standalone scanning,
+    OpenAI-compatible and Anthropic-compatible reverse proxy endpoints, policy
+    management, allow/deny list controls, audit logging, and human review workflows.
+servers:
+  - url: http://localhost:8080
+    description: Local GuardRail Gate server
+
+security:
+  - ApiKeyAuth: []
+
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+  /readyz:
+    get:
+      summary: Readiness probe (checks detectors, DB, cache)
+      security: []
+      responses:
+        "200":
+          description: Service is ready
+        "503":
+          description: Dependency or model not ready
+  /metrics:
+    get:
+      summary: Prometheus metrics endpoint
+      security: []
+      responses:
+        "200":
+          description: Prometheus text exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /v1/scan:
+    post:
+      summary: Scan text or multi-turn messages for prompt injection, jailbreaks, and output risks
+      operationId: scanContent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScanRequest"
+      responses:
+        "200":
+          description: Scan verdict and per-layer telemetry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanResponse"
+        "400":
+          description: Invalid payload or exceeded bounds
+        "401":
+          description: Unauthorized tenant API key
+        "429":
+          description: Tenant rate limit exceeded
+
+  /v1/chat/completions:
+    post:
+      summary: OpenAI-compatible reverse proxy with inbound + outbound firewall
+      operationId: proxyOpenAIChatCompletions
+      parameters:
+        - in: header
+          name: X-GuardRail-Policy
+          schema:
+            type: string
+          description: Optional route/policy profile name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Upstream LLM completion (or sanitized/SSE stream)
+        "403":
+          description: Blocked by GuardRail Gate policy
+        "502":
+          description: Upstream error
+        "503":
+          description: Fail-closed detector failure
+
+  /v1/messages:
+    post:
+      summary: Anthropic-compatible reverse proxy with inbound + outbound firewall
+      operationId: proxyAnthropicMessages
+      parameters:
+        - in: header
+          name: X-GuardRail-Policy
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Upstream Anthropic completion (or sanitized/SSE stream)
+        "403":
+          description: Blocked by GuardRail Gate policy
+
+  /v1/feedback:
+    post:
+      summary: Submit false-positive or false-negative feedback for a scan request
+      operationId: submitFeedback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackRequest"
+      responses:
+        "201":
+          description: Feedback recorded
+
+  /v1/policies:
+    get:
+      summary: List configured tenant policies
+      responses:
+        "200":
+          description: Policy configurations
+  /v1/policies/{tenant_id}:
+    put:
+      summary: Create or update a tenant policy
+      parameters:
+        - in: path
+          name: tenant_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Policy updated
+
+  /v1/lists/{list_type}:
+    get:
+      summary: List allow-list or deny-list entries
+      parameters:
+        - in: path
+          name: list_type
+          required: true
+          schema:
+            type: string
+            enum: [allow, deny]
+      responses:
+        "200":
+          description: List entries
+    post:
+      summary: Add an allow-list or deny-list entry
+      parameters:
+        - in: path
+          name: list_type
+          required: true
+          schema:
+            type: string
+            enum: [allow, deny]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListEntryCreate"
+      responses:
+        "201":
+          description: Entry created
+  /v1/lists/{list_type}/{entry_id}:
+    delete:
+      summary: Remove an allow-list or deny-list entry
+      parameters:
+        - in: path
+          name: list_type
+          required: true
+          schema:
+            type: string
+            enum: [allow, deny]
+        - in: path
+          name: entry_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted
+
+  /v1/review-queue:
+    get:
+      summary: List flagged scans awaiting human review
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+            default: pending
+      responses:
+        "200":
+          description: Flagged queue items
+  /v1/review-queue/{item_id}/resolve:
+    post:
+      summary: Resolve a flagged review item
+      parameters:
+        - in: path
+          name: item_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resolution]
+              properties:
+                resolution:
+                  type: string
+                  enum: [approve_benign, confirm_attack]
+                notes:
+                  type: string
+      responses:
+        "200":
+          description: Review resolved
+
+  /v1/audit:
+    get:
+      summary: Query PII-safe audit logs
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            default: 50
+            maximum: 500
+        - in: query
+          name: action
+          schema:
+            type: string
+            enum: [allow, sanitize, flag, block]
+      responses:
+        "200":
+          description: Audit log records
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  schemas:
+    TrustLevel:
+      type: string
+      enum: [system, user, retrieved, tool, assistant]
+    ScanDirection:
+      type: string
+      enum: [inbound, outbound]
+    MessageInput:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [system, user, assistant, tool]
+        content:
+          type: string
+        trust_level:
+          $ref: "#/components/schemas/TrustLevel"
+        source_id:
+          type: string
+    ScanRequest:
+      type: object
+      properties:
+        text:
+          type: string
+          description: Single text payload to scan (mutually optional with messages)
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/MessageInput"
+        direction:
+          $ref: "#/components/schemas/ScanDirection"
+          default: inbound
+        route:
+          type: string
+          default: default
+        session_id:
+          type: string
+        canary_token:
+          type: string
+          description: Optional canary token to check during outbound scanning
+        sanitize:
+          type: boolean
+          description: Force or override sanitization preview
+    EvidenceSpan:
+      type: object
+      required: [start, end, rule_id, label]
+      properties:
+        start:
+          type: integer
+        end:
+          type: integer
+        rule_id:
+          type: string
+        label:
+          type: string
+        snippet:
+          type: string
+    DetectorResult:
+      type: object
+      required: [detector_name, layer, score, labels, evidence_spans, latency_ms]
+      properties:
+        detector_name:
+          type: string
+        layer:
+          type: integer
+        score:
+          type: number
+          minimum: 0.0
+          maximum: 1.0
+        labels:
+          type: array
+          items:
+            type: string
+        evidence_spans:
+          type: array
+          items:
+            $ref: "#/components/schemas/EvidenceSpan"
+        latency_ms:
+          type: number
+        metadata:
+          type: object
+          additionalProperties: true
+    Action:
+      type: string
+      enum: [allow, sanitize, flag, block]
+    ScanResponse:
+      type: object
+      required: [request_id, action, risk_score, confidence, reason_codes, layer_results, latency_ms]
+      properties:
+        request_id:
+          type: string
+        action:
+          $ref: "#/components/schemas/Action"
+        risk_score:
+          type: number
+          minimum: 0.0
+          maximum: 1.0
+        confidence:
+          type: number
+          minimum: 0.0
+          maximum: 1.0
+        reason_codes:
+          type: array
+          items:
+            type: string
+        sanitized_text:
+          type: string
+          nullable: true
+        sanitized_messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/MessageInput"
+          nullable: true
+        transformations:
+          type: array
+          items:
+            type: string
+        layer_results:
+          type: array
+          items:
+            $ref: "#/components/schemas/DetectorResult"
+        latency_ms:
+          type: number
+    FeedbackRequest:
+      type: object
+      required: [request_id, feedback_type]
+      properties:
+        request_id:
+          type: string
+        feedback_type:
+          type: string
+          enum: [false_positive, false_negative]
+        expected_action:
+          $ref: "#/components/schemas/Action"
+        comment:
+          type: string
+    ListEntryCreate:
+      type: object
+      required: [pattern, match_type]
+      properties:
+        pattern:
+          type: string
+        match_type:
+          type: string
+          enum: [exact_hash, substring, regex]
+        reason:
+          type: string
