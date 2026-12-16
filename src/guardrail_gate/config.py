@@ -86,13 +86,21 @@ class Settings(BaseSettings):
     redis_url: str | None = None
     enable_decision_cache: bool = True
 
-    # Reverse-proxy upstream settings
+    # Reverse-proxy upstream & Layer 3 LLM judge settings
     upstream_openai_url: str = "https://api.openai.com/v1/chat/completions"
     upstream_anthropic_url: str = "https://api.anthropic.com/v1/messages"
     upstream_api_key: str | None = None
     upstream_timeout_sec: float = Field(default=30.0, ge=1.0, le=300.0)
     allowed_upstream_hosts: list[str] = Field(default_factory=list)
     block_private_upstream_ips: bool = True
+
+    enable_llm_judge: bool = False
+    judge_provider: Literal["openai", "anthropic"] = "openai"
+    judge_url: str | None = None
+    judge_model: str = "gpt-4o-mini"
+    judge_api_key: str | None = None
+    judge_timeout_ms: float = Field(default=650.0, ge=50.0, le=5000.0)
+    spotlight_mode: Literal["envelope", "datamark"] = "envelope"
 
 
 @lru_cache(maxsize=1)

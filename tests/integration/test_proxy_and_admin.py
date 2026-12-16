@@ -91,7 +91,8 @@ def test_openai_and_anthropic_proxy_block_sanitize_stream_and_forward() -> None:
         )
     assert san_res.status_code == 200
     assert san_res.headers["X-GuardRail-Action"] == "sanitize"
-    assert "[NEUTRALIZED:DI-003]" in captured_payload["messages"][0]["content"]
+    assert captured_payload["messages"][0]["role"] == "system"
+    assert "[NEUTRALIZED:DI-003]" in captured_payload["messages"][1]["content"]
 
     # 3. Streaming OpenAI SSE passthrough
     class _FakeStreamResp:

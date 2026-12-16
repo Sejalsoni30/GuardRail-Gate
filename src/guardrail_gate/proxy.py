@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
 from guardrail_gate.config import Settings
+from guardrail_gate.detectors.layer5_output import StreamingOutputScanner
 from guardrail_gate.models import MessageInput, ScanDirection, ScanRequest, ScanResponse, TrustLevel
 from guardrail_gate.policies import PolicyProfile
 from guardrail_gate.security import validate_upstream_url
@@ -195,14 +197,132 @@ def guardrail_headers(verdict: ScanResponse, *, fail_open: bool = False) -> dict
     return headers
 
 
+def apply_hardened_openai_messages(
+    body: dict[str, Any],
+    hardened: list[MessageInput],
+) -> dict[str, Any]:
+    """Rebuild OpenAI payload from Layer 4 hardened messages (may prepend canary system turn)."""
+    updated = dict(body)
+    orig_msgs = list(body.get("messages", []))
+    new_msgs: list[dict[str, Any]] = []
+    # If Layer 4 prepended a new system canary turn, preserve all original turns afterward.
+    if len(hardened) == len(orig_msgs) + 1:
+        new_msgs.append({"role": hardened[0].role, "content": hardened[0].content})
+        offset = 1
+    else:
+        offset = 0
+    for idx, orig in enumerate(orig_msgs):
+        if not isinstance(orig, dict):
+            continue
+        copy_msg = dict(orig)
+        copy_msg.pop("trust_level", None)
+        if idx + offset < len(hardened):
+            copy_msg["content"] = hardened[idx + offset].content
+        new_msgs.append(copy_msg)
+    updated["messages"] = new_msgs
+    return updated
+
+
+def apply_hardened_anthropic_messages(
+    body: dict[str, Any],
+    hardened: list[MessageInput],
+) -> dict[str, Any]:
+    """Rebuild Anthropic payload from Layer 4 hardened messages (updating top-level system)."""
+    updated = dict(body)
+    sys_msgs = [m for m in hardened if m.effective_trust_level() == TrustLevel.SYSTEM]
+    if sys_msgs:
+        updated["system"] = sys_msgs[0].content
+    non_sys = [m for m in hardened if m.effective_trust_level() != TrustLevel.SYSTEM]
+    orig_msgs = list(body.get("messages", []))
+    new_msgs: list[dict[str, Any]] = []
+    for idx, orig in enumerate(orig_msgs):
+        if not isinstance(orig, dict):
+            continue
+        copy_msg = dict(orig)
+        if idx < len(non_sys):
+            copy_msg["content"] = non_sys[idx].content
+        new_msgs.append(copy_msg)
+    updated["messages"] = new_msgs
+    return updated
+
+
+def extract_system_prompt_text(messages: list[MessageInput]) -> str | None:
+    """Concatenate any system messages for Layer 5 prompt-disclosure checks."""
+    parts = [
+        m.content for m in messages if m.effective_trust_level() == TrustLevel.SYSTEM and m.content
+    ]
+    return "\n".join(parts) if parts else None
+
+
 async def stream_upstream_sse(
     client: httpx.AsyncClient,
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
+    scanner: StreamingOutputScanner | None = None,
 ) -> AsyncIterator[bytes]:
-    """Stream upstream SSE response chunks safely."""
+    """Stream upstream SSE response chunks through optional Layer 5 incremental firewall."""
     async with client.stream("POST", url, headers=headers, json=payload) as resp:
         resp.raise_for_status()
-        async for chunk in resp.aiter_bytes():
-            yield chunk
+        if scanner is None:
+            async for chunk in resp.aiter_bytes():
+                yield chunk
+            return
+
+        buf = ""
+        async for raw_chunk in resp.aiter_bytes():
+            buf += raw_chunk.decode("utf-8", errors="replace")
+            while "\n" in buf:
+                line, buf = buf.split("\n", 1)
+                stripped = line.rstrip("\r")
+                if not stripped:
+                    continue
+                if not stripped.startswith("data:"):
+                    yield (stripped + "\n").encode("utf-8")
+                    continue
+                data_part = stripped[5:].strip()
+                if data_part == "[DONE]":
+                    fin = scanner.finalize()
+                    if fin.blocked:
+                        err_ev = json.dumps(
+                            {
+                                "error": {
+                                    "type": "guardrail_output_blocked",
+                                    "reason_codes": fin.reason_codes or [],
+                                }
+                            }
+                        )
+                        yield f"data: {err_ev}\n\n".encode()
+                    elif fin.emit_text:
+                        tail_ev = json.dumps(
+                            {"choices": [{"index": 0, "delta": {"content": fin.emit_text}}]}
+                        )
+                        yield f"data: {tail_ev}\n\n".encode()
+                    yield b"data: [DONE]\n\n"
+                    return
+
+                try:
+                    parsed = json.loads(data_part)
+                    delta_text = parsed.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                except (ValueError, IndexError, AttributeError):
+                    delta_text = ""
+
+                if delta_text:
+                    dec = scanner.feed(str(delta_text))
+                    if dec.blocked:
+                        err_ev = json.dumps(
+                            {
+                                "error": {
+                                    "type": "guardrail_output_blocked",
+                                    "reason_codes": dec.reason_codes or [],
+                                }
+                            }
+                        )
+                        yield f"data: {err_ev}\n\n".encode()
+                        yield b"data: [DONE]\n\n"
+                        return
+                    if dec.emit_text:
+                        parsed["choices"][0]["delta"]["content"] = dec.emit_text
+                        yield f"data: {json.dumps(parsed)}\n\n".encode()
+                else:
+                    yield f"{stripped}\n\n".encode()

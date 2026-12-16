@@ -1,18 +1,20 @@
 """Reverse-proxy routes for OpenAI (/v1/chat/completions) and Anthropic (/v1/messages)."""
 
+import json
 from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from guardrail_gate.models import Action
+from guardrail_gate.models import Action, ScanDirection, ScanRequest
 from guardrail_gate.pipeline import FailClosedError, GuardRailPipeline
 from guardrail_gate.policies import TenantConfig
 from guardrail_gate.proxy import (
     anthropic_payload_to_scan_request,
-    apply_sanitized_anthropic_messages,
-    apply_sanitized_openai_messages,
+    apply_hardened_anthropic_messages,
+    apply_hardened_openai_messages,
+    extract_system_prompt_text,
     guardrail_headers,
     openai_payload_to_scan_request,
     resolve_upstream_target,
@@ -65,11 +67,14 @@ def build_proxy_router(auth_dependency: Any) -> APIRouter:
                 },
             )
 
-        outbound_body = (
-            apply_sanitized_openai_messages(body, verdict.sanitized_messages)
-            if verdict.action == Action.SANITIZE
-            else body
+        base_msgs = (
+            verdict.sanitized_messages
+            if verdict.action == Action.SANITIZE and verdict.sanitized_messages is not None
+            else (scan_req.messages or [])
         )
+        system_ref = extract_system_prompt_text(base_msgs)
+        hardened_msgs, canary = pipeline.harden_for_proxy(base_msgs, policy, verdict.request_id)
+        outbound_body = apply_hardened_openai_messages(body, hardened_msgs)
 
         try:
             upstream_url = resolve_upstream_target(
@@ -86,11 +91,23 @@ def build_proxy_router(auth_dependency: Any) -> APIRouter:
 
         if bool(outbound_body.get("stream", False)):
             client = httpx.AsyncClient(timeout=pipeline.settings.upstream_timeout_sec)
+            stream_scanner = (
+                pipeline.create_stream_scanner(
+                    policy,
+                    canary_token=canary,
+                    system_prompt=system_ref,
+                    tenant_id=tenant.tenant_id,
+                    route=route,
+                    request_id=verdict.request_id,
+                )
+                if policy.layers.output_firewall
+                else None
+            )
 
             async def _stream_gen() -> Any:
                 try:
                     async for chunk in stream_upstream_sse(
-                        client, upstream_url, up_headers, outbound_body
+                        client, upstream_url, up_headers, outbound_body, scanner=stream_scanner
                     ):
                         yield chunk
                 finally:
@@ -107,12 +124,52 @@ def build_proxy_router(auth_dependency: Any) -> APIRouter:
                     detail=f"Upstream request failed: {exc}",
                 ) from exc
 
-        resp_headers = dict(headers)
+        resp_content = up_resp.content
+        if policy.layers.output_firewall and up_resp.status_code == 200:
+            try:
+                parsed_out = up_resp.json()
+                choices = parsed_out.get("choices", [])
+                if choices and isinstance(choices[0], dict):
+                    msg_obj = choices[0].get("message", {})
+                    assistant_text = str(msg_obj.get("content") or "")
+                    if assistant_text:
+                        out_verdict = pipeline.scan(
+                            ScanRequest(
+                                text=assistant_text,
+                                direction=ScanDirection.OUTBOUND,
+                                route=route,
+                                canary_token=canary,
+                                system_prompt=system_ref,
+                            ),
+                            tenant_id=tenant.tenant_id,
+                        )
+                        if out_verdict.action == Action.BLOCK:
+                            return JSONResponse(
+                                status_code=status.HTTP_403_FORBIDDEN,
+                                headers=headers,
+                                content={
+                                    "error": {
+                                        "message": "Model output blocked by GuardRail Gate.",
+                                        "type": "guardrail_output_blocked",
+                                        "request_id": out_verdict.request_id,
+                                        "reason_codes": out_verdict.reason_codes,
+                                    }
+                                },
+                            )
+                        if (
+                            out_verdict.action == Action.SANITIZE
+                            and out_verdict.sanitized_text is not None
+                        ):
+                            msg_obj["content"] = out_verdict.sanitized_text
+                            resp_content = json.dumps(parsed_out).encode("utf-8")
+            except ValueError:
+                pass
+
         return Response(
-            content=up_resp.content,
+            content=resp_content,
             status_code=up_resp.status_code,
             media_type=up_resp.headers.get("content-type", "application/json"),
-            headers=resp_headers,
+            headers=headers,
         )
 
     @proxy.post("/v1/messages")
@@ -157,11 +214,14 @@ def build_proxy_router(auth_dependency: Any) -> APIRouter:
                 },
             )
 
-        outbound_body = (
-            apply_sanitized_anthropic_messages(body, verdict.sanitized_messages)
-            if verdict.action == Action.SANITIZE
-            else body
+        base_msgs = (
+            verdict.sanitized_messages
+            if verdict.action == Action.SANITIZE and verdict.sanitized_messages is not None
+            else (scan_req.messages or [])
         )
+        system_ref = extract_system_prompt_text(base_msgs)
+        hardened_msgs, canary = pipeline.harden_for_proxy(base_msgs, policy, verdict.request_id)
+        outbound_body = apply_hardened_anthropic_messages(body, hardened_msgs)
 
         try:
             upstream_url = resolve_upstream_target(
@@ -188,8 +248,47 @@ def build_proxy_router(auth_dependency: Any) -> APIRouter:
                     detail=f"Upstream Anthropic request failed: {exc}",
                 ) from exc
 
+        resp_content = up_resp.content
+        if policy.layers.output_firewall and up_resp.status_code == 200:
+            try:
+                parsed_ant = up_resp.json()
+                blocks = parsed_ant.get("content", [])
+                text_parts = [
+                    str(b.get("text", ""))
+                    for b in blocks
+                    if isinstance(b, dict) and b.get("type") == "text"
+                ]
+                joined_out = "\n".join(text_parts)
+                if joined_out:
+                    out_verdict = pipeline.scan(
+                        ScanRequest(
+                            text=joined_out,
+                            direction=ScanDirection.OUTBOUND,
+                            route=route,
+                            canary_token=canary,
+                            system_prompt=system_ref,
+                        ),
+                        tenant_id=tenant.tenant_id,
+                    )
+                    if out_verdict.action == Action.BLOCK:
+                        return JSONResponse(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            headers=headers,
+                            content={
+                                "type": "error",
+                                "error": {
+                                    "type": "guardrail_output_blocked",
+                                    "message": "Model output blocked by GuardRail Gate.",
+                                    "request_id": out_verdict.request_id,
+                                    "reason_codes": out_verdict.reason_codes,
+                                },
+                            },
+                        )
+            except ValueError:
+                pass
+
         return Response(
-            content=up_resp.content,
+            content=resp_content,
             status_code=up_resp.status_code,
             media_type=up_resp.headers.get("content-type", "application/json"),
             headers=headers,

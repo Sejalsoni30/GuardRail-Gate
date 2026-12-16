@@ -2,6 +2,13 @@
 
 All notable changes to GuardRail Gate are documented in this file.
 
+## [0.4.0] - 2026-12-16 (Phase 4)
+### Added
+- Layer 3 hardened LLM-as-Judge (`src/guardrail_gate/detectors/layer3_judge.py`) with per-call cryptographic nonce delimiters, strict JSON parsing + score clamping, timeout guard (`650 ms`), thread-safe circuit breaker, and OpenAI/Anthropic/callable adapters.
+- Layer 4 context-aware controls (`src/guardrail_gate/detectors/layer4_context.py`) providing HMAC per-request canary token injection and untrusted `retrieved`/`tool` spotlighting (`envelope` & `datamark` modes).
+- Layer 5 output firewall (`src/guardrail_gate/detectors/layer5_output.py`) scanning outbound responses & incremental SSE streams (sliding lookback + holdback buffer) for split canaries, prompt disclosure, markdown image/URL exfiltration, and PII/secrets.
+- End-to-end proxy integration in `/v1/chat/completions` and `/v1/messages` (`src/guardrail_gate/api/routes_proxy.py`).
+
 ## [0.3.0] - 2026-12-16 (Phase 3)
 ### Added
 - YAML + runtime policy engine (`src/guardrail_gate/policies.py`) with hot reload, multi-tenant SHA-256 key authentication (`hmac.compare_digest`), and per-route `fail_mode` (`open` / `closed`).

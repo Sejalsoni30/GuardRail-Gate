@@ -108,6 +108,7 @@ class ScanRequest(BaseModel):
     route: str = "default"
     session_id: str | None = None
     canary_token: str | None = None
+    system_prompt: str | None = None
     sanitize: bool = False
 
     @model_validator(mode="after")

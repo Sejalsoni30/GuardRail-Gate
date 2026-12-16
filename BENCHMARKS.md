@@ -8,6 +8,14 @@
 
 ---
 
+## Phase 4 Evaluation (LLM Judge Escalation, Context Spotlighting/Canary, Output Firewall & Streaming)
+
+- **Layer 5 Output Firewall (`50` outbound scans)**: **p50 `0.093 ms`**, **p95 `0.156 ms`**.
+- **Smoke dataset (`40` samples)**: Precision `1.0000`, Recall `1.0000`, F1 `1.0000`, FPR `0.0000`, **p50 `6.260 ms`**, **p95 `14.542 ms`**.
+- **Layer 3 LLM Judge Known Gap**: Judge prompt hardening, score clamping, circuit breaker, and escalation gating are verified via deterministic mock/adapter tests (`judge_timeout_ms=650.0` bounds escalation under the `800 ms` p95 ceiling); live external LLM judge latency requires configuring `GUARDRAILGATE_JUDGE_URL` and `GUARDRAILGATE_JUDGE_API_KEY`.
+
+---
+
 ## Phase 3 Evaluation (With Policy Engine, Allow/Deny Lists, Decision Cache & Audit Persistence)
 
 **Command**:

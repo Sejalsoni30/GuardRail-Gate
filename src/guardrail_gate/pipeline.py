@@ -12,6 +12,14 @@ from guardrail_gate.detectors.layer0_normalizer import InputLimitExceededError, 
 from guardrail_gate.detectors.layer1_heuristics import HeuristicsDetector
 from guardrail_gate.detectors.layer2_ml import CalibrationParams, ONNXClassifierDetector
 from guardrail_gate.detectors.layer2_vector import ONNXTextEmbedder, VectorSimilarityDetector
+from guardrail_gate.detectors.layer3_judge import (
+    AnthropicJudgeBackend,
+    JudgeBackend,
+    LLMJudgeDetector,
+    OpenAIJudgeBackend,
+)
+from guardrail_gate.detectors.layer4_context import harden_messages_context
+from guardrail_gate.detectors.layer5_output import OutputFirewallDetector, StreamingOutputScanner
 from guardrail_gate.lists import ListMatcher
 from guardrail_gate.models import (
     Action,
@@ -71,6 +79,7 @@ class GuardRailPipeline:
         settings: Settings | None = None,
         ml_classifier: ONNXClassifierDetector | None = None,
         vector_detector: VectorSimilarityDetector | None = None,
+        llm_judge: LLMJudgeDetector | None = None,
         policy_resolver: PolicyResolver | None = None,
         store: StoreBackend | None = None,
         cache: CacheBackend | None = None,
@@ -89,6 +98,8 @@ class GuardRailPipeline:
         self.calibration = CalibrationParams.from_json(self.settings.calibration_path)
         self.ml_classifier = ml_classifier or self._load_ml_classifier()
         self.vector_detector = vector_detector or self._load_vector_detector()
+        self.llm_judge = llm_judge or self._load_llm_judge()
+        self.output_firewall = OutputFirewallDetector()
 
         self.policy_resolver = policy_resolver or PolicyResolver(
             policy_path=self.settings.policy_path,
@@ -151,6 +162,28 @@ class GuardRailPipeline:
                 f"Layer 2 vector index or embedder missing under {self.settings.models_dir}."
             )
         return None
+
+    def _load_llm_judge(self) -> LLMJudgeDetector | None:
+        if not self.settings.enable_llm_judge or not self.settings.judge_url:
+            return None
+        backend: JudgeBackend
+        if self.settings.judge_provider == "anthropic":
+            backend = AnthropicJudgeBackend(
+                endpoint_url=self.settings.judge_url,
+                model=self.settings.judge_model,
+                api_key=self.settings.judge_api_key or "",
+                allowed_hosts=tuple(self.settings.allowed_upstream_hosts),
+                block_private_ips=self.settings.block_private_upstream_ips,
+            )
+        else:
+            backend = OpenAIJudgeBackend(
+                endpoint_url=self.settings.judge_url,
+                model=self.settings.judge_model,
+                api_key=self.settings.judge_api_key or "",
+                allowed_hosts=tuple(self.settings.allowed_upstream_hosts),
+                block_private_ips=self.settings.block_private_upstream_ips,
+            )
+        return LLMJudgeDetector(backend=backend, timeout_ms=self.settings.judge_timeout_ms)
 
     def _effective_thresholds(
         self, policy: PolicyProfile, route: str, tenant_id: str
@@ -371,6 +404,86 @@ class GuardRailPipeline:
         max_effective_score = 0.0
         has_spans = False
 
+        if request.direction == ScanDirection.OUTBOUND:
+            for idx, msg in enumerate(messages):
+                ctx = ScanContext(
+                    request_id=request_id,
+                    direction=ScanDirection.OUTBOUND,
+                    trust_level=TrustLevel.ASSISTANT,
+                    route=request.route,
+                    tenant_id=tenant_id,
+                    session_id=request.session_id,
+                    canary_token=request.canary_token,
+                )
+                if policy.layers.output_firewall:
+                    out_res = self.output_firewall.inspect(
+                        msg.content,
+                        ctx,
+                        system_prompt_override=request.system_prompt,
+                    )
+                    out_res.metadata["message_index"] = idx
+                    all_results.append(out_res)
+                    all_reasons.extend(out_res.labels)
+                    max_effective_score = max(max_effective_score, out_res.score)
+                    if out_res.evidence_spans:
+                        has_spans = True
+                    san_out = (
+                        self.output_firewall.sanitize_output(
+                            msg.content, canary_token=request.canary_token
+                        )
+                        if policy.redact_pii_output
+                        else msg.content
+                    )
+                else:
+                    san_out = msg.content
+                sanitized_messages.append(
+                    MessageInput(
+                        role=msg.role,
+                        content=san_out,
+                        trust_level=msg.trust_level,
+                        source_id=msg.source_id,
+                    )
+                )
+
+            action = self._decide(
+                max_effective_score,
+                flag_th=flag_th,
+                san_th=san_th,
+                blk_th=blk_th,
+                sc_th=sc_th,
+                sanitization_mode=policy.sanitization_mode,
+                force_sanitize=request.sanitize,
+                has_spans=has_spans,
+            )
+            confidence = self._compute_confidence(max_effective_score, action, flag_th=flag_th)
+            total_ms = (time.perf_counter() - overall_start) * 1000.0
+            return ScanResponse(
+                request_id=request_id,
+                action=action,
+                risk_score=round(max_effective_score, 4),
+                confidence=round(confidence, 4),
+                reason_codes=list(dict.fromkeys(all_reasons)),
+                sanitized_text=(
+                    sanitized_messages[0].content
+                    if (
+                        request.messages is None
+                        and (action in {Action.SANITIZE, Action.BLOCK} or request.sanitize)
+                    )
+                    else None
+                ),
+                sanitized_messages=(
+                    sanitized_messages
+                    if (
+                        request.messages is not None
+                        and (action in {Action.SANITIZE, Action.BLOCK} or request.sanitize)
+                    )
+                    else None
+                ),
+                transformations=[],
+                layer_results=all_results,
+                latency_ms=round(total_ms, 3),
+            )
+
         for idx, msg in enumerate(messages):
             trust = msg.effective_trust_level()
             artifact = self.normalizer.normalize(msg.content)
@@ -489,6 +602,35 @@ class GuardRailPipeline:
                     max_effective_score = min(1.0, max_effective_score + 0.18)
                     all_reasons.append("multi_turn.escalation_detected")
 
+        # Layer 3 LLM-as-Judge escalation ONLY for uncertain fast-path band
+        judge_active = self.llm_judge is not None and (
+            policy.layers.llm_judge or self.settings.enable_llm_judge
+        )
+        if (
+            judge_active
+            and self.llm_judge is not None
+            and policy.thresholds.escalate_low
+            <= max_effective_score
+            <= policy.thresholds.escalate_high
+        ):
+            untrusted_joined = "\n".join(
+                m.content for m in messages if m.effective_trust_level() != TrustLevel.SYSTEM
+            )
+            j_ctx = ScanContext(
+                request_id=request_id,
+                direction=request.direction,
+                trust_level=TrustLevel.USER,
+                route=request.route,
+                tenant_id=tenant_id,
+                session_id=request.session_id,
+            )
+            j_res = self.llm_judge.inspect(untrusted_joined, j_ctx)
+            all_results.append(j_res)
+            if not j_res.metadata.get("skipped") and "judge.error" not in j_res.labels:
+                all_reasons.extend(j_res.labels)
+                blended = 0.40 * max_effective_score + 0.60 * j_res.score
+                max_effective_score = max(blended, j_res.score if j_res.score >= 0.85 else blended)
+
         action = self._decide(
             max_effective_score,
             flag_th=flag_th,
@@ -590,6 +732,51 @@ class GuardRailPipeline:
         if risk_score >= flag_th:
             return Action.FLAG
         return Action.ALLOW
+
+    def harden_for_proxy(
+        self,
+        messages: list[MessageInput],
+        policy: PolicyProfile,
+        request_id: str,
+    ) -> tuple[list[MessageInput], str | None]:
+        """Apply Layer 4 spotlighting and canary injection before forwarding upstream."""
+        if not policy.layers.context_controls:
+            return messages, None
+        return harden_messages_context(
+            messages,
+            secret_salt=self.settings.audit_salt,
+            request_id=request_id,
+            spotlight_untrusted=policy.spotlight_untrusted,
+            inject_canary=policy.inject_canary,
+            spotlight_mode=self.settings.spotlight_mode,
+        )
+
+    def create_stream_scanner(
+        self,
+        policy: PolicyProfile,
+        *,
+        canary_token: str | None,
+        system_prompt: str | None,
+        tenant_id: str,
+        route: str,
+        request_id: str,
+    ) -> StreamingOutputScanner:
+        """Build a Layer 5 incremental streaming output scanner for SSE responses."""
+        ctx = ScanContext(
+            request_id=request_id,
+            direction=ScanDirection.OUTBOUND,
+            trust_level=TrustLevel.ASSISTANT,
+            route=route,
+            tenant_id=tenant_id,
+            canary_token=canary_token,
+        )
+        detector = OutputFirewallDetector(system_prompt=system_prompt)
+        return StreamingOutputScanner(
+            detector=detector,
+            context=ctx,
+            block_threshold=policy.thresholds.block,
+            redact_pii_output=policy.redact_pii_output,
+        )
 
     def _compute_confidence(self, risk_score: float, action: Action, *, flag_th: float) -> float:
         if action == Action.ALLOW:
