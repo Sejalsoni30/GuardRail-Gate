@@ -1,0 +1,29 @@
+services:
+  guardrail-gate:
+    extends:
+      file: deploy/docker-compose.yml
+      service: guardrail-gate
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    volumes:
+      - guardrail_data:/app/data
+      - ./config:/app/config:ro
+  redis:
+    extends:
+      file: deploy/docker-compose.yml
+      service: redis
+  postgres:
+    extends:
+      file: deploy/docker-compose.yml
+      service: postgres
+  prometheus:
+    extends:
+      file: deploy/docker-compose.yml
+      service: prometheus
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+volumes:
+  guardrail_data:
+  pg_data:

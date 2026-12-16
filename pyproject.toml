@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "guardrail-gate"
-version = "0.1.0"
+version = "0.6.0"
 description = "The gate every prompt must pass: real-time injection and jailbreak protection for any LLM."
 readme = "README.md"
 requires-python = ">=3.12"

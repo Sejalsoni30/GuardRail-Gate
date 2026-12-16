@@ -24,6 +24,8 @@ coverage.xml
 
 # Local SQLite / runtime data
 *.db
+*.db-shm
+*.db-wal
 *.sqlite
 *.sqlite3
 logs/

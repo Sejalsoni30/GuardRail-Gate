@@ -1,0 +1,42 @@
+replicaCount: 2
+
+image:
+  repository: guardrail-gate
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+resources:
+  requests:
+    cpu: "2"
+    memory: 1536Mi
+  limits:
+    cpu: "4"
+    memory: 2560Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+env:
+  GUARDRAILGATE_LOG_LEVEL: "INFO"
+  GUARDRAILGATE_ONNX_INTRA_OP_THREADS: "1"
+  GUARDRAILGATE_FAIL_MODE: "closed"
+  GUARDRAILGATE_REDIS_URL: "redis://redis-master:6379/0"
+
+secrets:
+  defaultApiKey: "change-me-via-external-secrets"
+  auditSalt: "change-me-via-external-secrets"
+  judgeApiKey: ""
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]

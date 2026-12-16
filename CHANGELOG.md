@@ -2,6 +2,11 @@
 
 All notable changes to GuardRail Gate are documented in this file.
 
+## [0.6.0] - 2026-12-16 (Phase 6)
+### Added
+- Multi-stage non-root `deploy/Dockerfile`, `deploy/docker-compose.yml`, root `docker-compose.yml`, `deploy/prometheus.yml`, and Kubernetes Helm chart (`deploy/helm/guardrail-gate/`).
+- Complete quickstart `README.md`, final consolidated hard-target scorecard in `BENCHMARKS.md`, and static manifest/config validation tests (`tests/unit/test_deploy_and_docs.py`).
+
 ## [0.5.0] - 2026-12-16 (Phase 5)
 ### Added
 - Prometheus metrics (`GET /metrics`), OpenTelemetry tracing spans, and PII-safe structured JSON logging (`src/guardrail_gate/observability.py`).

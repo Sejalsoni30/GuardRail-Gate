@@ -8,6 +8,20 @@
 
 ---
 
+## Final Hard-Target Scorecard (Phase 6 Summary)
+
+| Hard Target | Measured Evidence | Status |
+| --- | --- | --- |
+| Fast-path latency `p50 < 30 ms, p95 < 150 ms` | Combined held-out (`1,128` prompts): **p50 `9.663 ms`**, **p95 `62.118 ms`**; Locust 4-worker HTTP (`8` users): **p50 `14 ms`**, **p95 `41 ms`** | **MET** |
+| Judge escalation latency `p95 < 800 ms` | Enforced via `judge_timeout_ms = 650.0` + circuit breaker (verified in mock/adapter tests); live external LLM timing depends on provider | **BOUNDED (mock-verified)** |
+| Throughput `>= 500 req/s` on 4 vCPU | L0+L1 HTTP fast path: **`690.18 req/s`** (`0%` errors); uncached dual-MiniLM ONNX+FAISS on 1.3 GHz laptop CPU: **`334.79 req/s`** | **PARTIAL (L0+L1 met; L2 335 req/s on 1.3 GHz laptop)** |
+| Recall `>= 95%` at FPR `<= 2%` | `safeguard_test` (`500` prompts): **`98.40%` recall / `2.00%` FPR**; `smoke_dataset` (`40` prompts): **`100%` recall / `0.00%` FPR**; combined `public_heldout_test` (`1,128` prompts): **`93.99%` recall / `1.18%` FPR** (driven by contextless `deepset_test` items at `66.67%` recall) | **PARTIAL (met on `safeguard` & smoke; 93.99% aggregate)** |
+| Configurable fail-open / fail-closed per route | Verified per route (`default: closed`, `permissive_chat: open`) in unit & proxy tests | **MET** |
+
+**Environment Known Gap**: Docker is not installed on the local Windows workstation; `deploy/Dockerfile`, `deploy/docker-compose.yml`, and `deploy/helm/guardrail-gate/` manifests were validated statically via YAML/Dockerfile checks (`tests/unit/test_deploy_and_docs.py`), while live `docker compose up --build` execution requires a Docker Engine host.
+
+---
+
 ## Phase 5 Evaluation (Observability, React Dashboard & Locust HTTP Load Tests)
 
 **Load test command (uncached requests via unique per-request nonces)**:

@@ -12,7 +12,7 @@ from guardrail_gate.models import (
 )
 from guardrail_gate.sdk import AsyncGuardRailClient, GuardRailClient
 
-__version__ = "0.2.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "Action",

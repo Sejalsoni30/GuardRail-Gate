@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-guardrail-gate
+  labels:
+    app: guardrail-gate
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: guardrail-gate
+  template:
+    metadata:
+      labels:
+        app: guardrail-gate
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "{{ .Values.service.port }}"
+    spec:
+      securityContext:
+        runAsNonRoot: {{ .Values.securityContext.runAsNonRoot }}
+        runAsUser: {{ .Values.securityContext.runAsUser }}
+      containers:
+        - name: guardrail-gate
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - containerPort: {{ .Values.service.port }}
+              name: http
+          env:
+            - name: GUARDRAILGATE_LOG_LEVEL
+              value: {{ .Values.env.GUARDRAILGATE_LOG_LEVEL | quote }}
+            - name: GUARDRAILGATE_ONNX_INTRA_OP_THREADS
+              value: {{ .Values.env.GUARDRAILGATE_ONNX_INTRA_OP_THREADS | quote }}
+            - name: GUARDRAILGATE_FAIL_MODE
+              value: {{ .Values.env.GUARDRAILGATE_FAIL_MODE | quote }}
+            - name: GUARDRAILGATE_REDIS_URL
+              value: {{ .Values.env.GUARDRAILGATE_REDIS_URL | quote }}
+            - name: GUARDRAILGATE_DEFAULT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-guardrail-secrets
+                  key: default-api-key
+            - name: GUARDRAILGATE_AUDIT_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-guardrail-secrets
+                  key: audit-salt
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

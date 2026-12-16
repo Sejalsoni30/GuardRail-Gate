@@ -1,0 +1,66 @@
+services:
+  guardrail-gate:
+    image: guardrail-gate:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      GUARDRAILGATE_HOST: "0.0.0.0"
+      GUARDRAILGATE_PORT: "8080"
+      GUARDRAILGATE_LOG_LEVEL: "INFO"
+      GUARDRAILGATE_DEFAULT_API_KEY: "${GUARDRAILGATE_DEFAULT_API_KEY:-grg-dev-key}"
+      GUARDRAILGATE_AUDIT_SALT: "${GUARDRAILGATE_AUDIT_SALT:-change-me-in-production}"
+      GUARDRAILGATE_REDIS_URL: "redis://redis:6379/0"
+      GUARDRAILGATE_DATABASE_PATH: "/app/data/guardrail_gate.db"
+      GUARDRAILGATE_ONNX_INTRA_OP_THREADS: "1"
+      GUARDRAILGATE_UPSTREAM_API_KEY: "${GUARDRAILGATE_UPSTREAM_API_KEY:-}"
+      GUARDRAILGATE_ENABLE_LLM_JUDGE: "${GUARDRAILGATE_ENABLE_LLM_JUDGE:-false}"
+      GUARDRAILGATE_JUDGE_URL: "${GUARDRAILGATE_JUDGE_URL:-}"
+      GUARDRAILGATE_JUDGE_API_KEY: "${GUARDRAILGATE_JUDGE_API_KEY:-}"
+    volumes:
+      - guardrail_data:/app/data
+      - ../config:/app/config:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: guardrail_gate
+      POSTGRES_USER: guardrail
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-guardrail_dev_pw}"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guardrail -d guardrail_gate"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - guardrail-gate
+
+volumes:
+  guardrail_data:
+  pg_data:
