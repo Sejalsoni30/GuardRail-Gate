@@ -40,8 +40,8 @@ from guardrail_gate.storage import (
     InMemoryRateLimiterCache,
     RedisRateLimiterCache,
     ReviewQueueItem,
-    SQLiteStore,
     StoreBackend,
+    create_store,
 )
 
 logger = logging.getLogger("guardrail_gate.pipeline")
@@ -106,7 +106,9 @@ class GuardRailPipeline:
             policy_path=self.settings.policy_path,
             default_api_key=self.settings.default_api_key,
         )
-        self.store: StoreBackend = store or SQLiteStore(self.settings.database_path)
+        self.store: StoreBackend = store or create_store(
+            self.settings.database_path, self.settings.database_url
+        )
         for persisted_tenant in self.store.load_tenant_policies():
             self.policy_resolver.upsert_tenant(persisted_tenant)
 

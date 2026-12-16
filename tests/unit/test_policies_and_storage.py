@@ -16,10 +16,15 @@ from guardrail_gate.pipeline import FailClosedError, GuardRailPipeline
 from guardrail_gate.policies import PolicyResolver, RoutePolicyOverride, TenantConfig
 from guardrail_gate.security import salted_hash, sha256_hex
 from guardrail_gate.storage import (
+    AuditEvent,
+    FeedbackRecord,
     InMemoryRateLimiterCache,
     ListEntry,
+    PostgresStore,
     RedisRateLimiterCache,
+    ReviewQueueItem,
     SQLiteStore,
+    create_store,
 )
 
 
@@ -213,3 +218,142 @@ def test_lists_store_queries_and_fail_modes() -> None:
     open_res = pipe.scan(ScanRequest(text="normal prompt", route="permissive_chat"))
     assert open_res.action == Action.ALLOW
     assert "internal.fail_open" in open_res.reason_codes
+
+
+def test_postgres_store_and_create_store_factory(tmp_path: Path) -> None:
+    import sqlite3
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    # DB-API wrapper translating %s placeholders and DOUBLE PRECISION to sqlite3 so every
+    # PostgreSQL SQL statement runs end-to-end without requiring a live Postgres daemon.
+    raw_conn = sqlite3.connect(":memory:", check_same_thread=False)
+
+    class _PgCursorProxy:
+        def __init__(self, cur: sqlite3.Cursor) -> None:
+            self._cur = cur
+
+        def execute(self, query: str, params: tuple[Any, ...] = ()) -> _PgCursorProxy:
+            translated = query.replace("DOUBLE PRECISION", "REAL").replace("%s", "?")
+            self._cur.execute(translated, params)
+            return self
+
+        def fetchall(self) -> list[Any]:
+            return self._cur.fetchall()
+
+        @property
+        def description(self) -> Any:
+            return self._cur.description
+
+        @property
+        def rowcount(self) -> int:
+            return self._cur.rowcount
+
+        def close(self) -> None:
+            self._cur.close()
+
+    class _PgConnProxy:
+        def __init__(self, conn: sqlite3.Connection) -> None:
+            self._conn = conn
+
+        def cursor(self) -> _PgCursorProxy:
+            return _PgCursorProxy(self._conn.cursor())
+
+        def commit(self) -> None:
+            self._conn.commit()
+
+        def rollback(self) -> None:
+            self._conn.rollback()
+
+    proxy = _PgConnProxy(raw_conn)
+    pg_store = PostgresStore("postgresql://user:pass@db.local:5432/grg", connection=proxy)
+
+    pg_store.record_audit(
+        AuditEvent(
+            request_id="req_pg_1",
+            tenant_id="acme",
+            route="default",
+            direction="inbound",
+            action="block",
+            risk_score=0.95,
+            confidence=0.95,
+            reason_codes=["DI-001"],
+            latency_ms=4.2,
+            content_hash="abc123",
+            redacted_preview="[REDACTED]",
+        )
+    )
+    pg_store.record_audit(
+        AuditEvent(
+            request_id="req_pg_2",
+            tenant_id="acme",
+            route="default",
+            direction="inbound",
+            action="allow",
+            risk_score=0.05,
+            confidence=0.95,
+            reason_codes=[],
+            latency_ms=1.1,
+            content_hash="def456",
+            redacted_preview="hello",
+        )
+    )
+    assert len(pg_store.list_audit(tenant_id="acme", action="block")) == 1
+    assert len(pg_store.list_audit()) == 2
+
+    entry = pg_store.add_list_entry(
+        ListEntry(list_type="deny", tenant_id="acme", pattern="badword", match_type="substring")
+    )
+    assert len(pg_store.get_list_entries("deny", tenant_id="acme")) == 1
+    assert pg_store.delete_list_entry("deny", entry.entry_id) is True
+
+    fb = pg_store.save_feedback(
+        FeedbackRecord(request_id="req_pg_1", feedback_type="false_positive", comment="safe")
+    )
+    assert fb.request_id == "req_pg_1"
+
+    rev = pg_store.enqueue_review(
+        ReviewQueueItem(
+            request_id="req_pg_3",
+            tenant_id="acme",
+            route="default",
+            risk_score=0.61,
+            reason_codes=["ml.uncertain"],
+        )
+    )
+    assert len(pg_store.list_review_queue(status="pending")) == 1
+    resolved = pg_store.resolve_review_item(rev.item_id, "approve_benign", notes="ok")
+    assert resolved is not None and resolved.status == "approved"
+    assert pg_store.resolve_review_item("missing-id", "confirm_attack") is None
+
+    tenant = TenantConfig(tenant_id="acme", name="Acme", api_key_hash=sha256_hex("acme-key"))
+    pg_store.save_tenant_policy(tenant)
+    tenant_updated = TenantConfig(
+        tenant_id="acme", name="Acme Updated", api_key_hash=sha256_hex("acme-key")
+    )
+    pg_store.save_tenant_policy(tenant_updated)
+    loaded = pg_store.load_tenant_policies()
+    assert len(loaded) == 1 and loaded[0].name == "Acme Updated"
+
+    stats = pg_store.summary_stats()
+    assert stats["total_requests"] == 2
+    assert stats["block_rate"] == 0.5
+    assert stats["pending_reviews"] == 0
+
+    # Factory dispatch & error paths
+    sqlite_via_url = create_store(database_url=f"sqlite:///{tmp_path / 'via_url.db'}")
+    assert isinstance(sqlite_via_url, SQLiteStore)
+
+    with pytest.raises(ValueError, match="Unsupported database_url scheme"):
+        create_store(database_url="mysql://localhost/db")
+
+    fake_psycopg = SimpleNamespace(connect=lambda dsn: _PgConnProxy(sqlite3.connect(":memory:")))
+    with patch("guardrail_gate.storage.store.importlib.import_module", return_value=fake_psycopg):
+        pg_via_url = create_store(database_url="postgres://user:pass@localhost:5432/grg")
+    assert isinstance(pg_via_url, PostgresStore)
+
+    with (
+        patch("guardrail_gate.storage.store.importlib.import_module", side_effect=ImportError),
+        pytest.raises(RuntimeError, match="guardrail-gate\\[postgres\\]"),
+    ):
+        PostgresStore("postgresql://localhost:5432/grg")

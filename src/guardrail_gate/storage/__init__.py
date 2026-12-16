@@ -10,9 +10,11 @@ from guardrail_gate.storage.store import (
     AuditEvent,
     FeedbackRecord,
     ListEntry,
+    PostgresStore,
     ReviewQueueItem,
     SQLiteStore,
     StoreBackend,
+    create_store,
 )
 
 __all__ = [
@@ -21,9 +23,11 @@ __all__ = [
     "FeedbackRecord",
     "InMemoryRateLimiterCache",
     "ListEntry",
+    "PostgresStore",
     "RateLimitStatus",
     "RedisRateLimiterCache",
     "ReviewQueueItem",
     "SQLiteStore",
     "StoreBackend",
+    "create_store",
 ]

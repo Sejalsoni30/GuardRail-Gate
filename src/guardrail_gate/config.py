@@ -88,6 +88,7 @@ class Settings(BaseSettings):
 
     # Storage & cache backends (SQLite + in-memory defaults; Redis/Postgres for production)
     database_path: str = "guardrail_gate.db"
+    database_url: str | None = None
     redis_url: str | None = None
     enable_decision_cache: bool = True
 
