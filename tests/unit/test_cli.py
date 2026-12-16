@@ -61,3 +61,7 @@ def test_cli_pretty_output_renders_verdict_and_labels() -> None:
     eval_pretty = runner.invoke(app, ["eval", "--format", "pretty"])
     assert eval_pretty.exit_code == 0
     assert "GuardRail Gate Evaluation Report" in eval_pretty.stdout
+
+    ver = runner.invoke(app, ["--version"])
+    assert ver.exit_code == 0
+    assert "guardrailgate v" in ver.stdout

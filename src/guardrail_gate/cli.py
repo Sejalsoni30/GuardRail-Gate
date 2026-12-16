@@ -15,6 +15,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from guardrail_gate import __version__
 from guardrail_gate.config import get_settings
 from guardrail_gate.models import ScanDirection, ScanRequest, ScanResponse
 from guardrail_gate.pipeline import GuardRailPipeline
@@ -49,6 +50,29 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
 )
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"guardrailgate v{__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show the GuardRail Gate version and exit.",
+        ),
+    ] = False,
+) -> None:
+    """GuardRail Gate CLI entrypoint."""
+    _ = version
 
 
 def _should_render_pretty(output_format: OutputFormat) -> bool:
