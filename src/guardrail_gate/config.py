@@ -11,8 +11,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 def _project_root() -> Path:
-    # Resolves repo root cleanly whether run from source tree or installed editable package.
-    return Path(__file__).resolve().parents[2]
+    # Resolves project root for editable source checkouts and non-editable container installs.
+    source_root = Path(__file__).resolve().parents[2]
+    if (source_root / "config").exists():
+        return source_root
+    if (Path.cwd() / "config").exists():
+        return Path.cwd()
+    return source_root
 
 
 class Settings(BaseSettings):

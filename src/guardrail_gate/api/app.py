@@ -25,6 +25,16 @@ _API_KEY_SCHEME = APIKeyHeader(name="X-API-Key", auto_error=False)
 _BEARER_SCHEME = HTTPBearer(auto_error=False)
 
 
+def _resolve_dashboard_dist() -> Path:
+    source_dist = Path(__file__).resolve().parents[3] / "dashboard" / "dist"
+    if source_dist.exists():
+        return source_dist
+    cwd_dist = Path.cwd() / "dashboard" / "dist"
+    if cwd_dist.exists():
+        return cwd_dist
+    return source_dist
+
+
 def _verify_tenant_and_rate_limit(
     request: Request,
     x_api_key: Annotated[str | None, Security(_API_KEY_SCHEME)] = None,
@@ -117,7 +127,7 @@ def create_app(
             response.headers["X-RateLimit-Remaining"] = str(rl.remaining)
         return response
 
-    dashboard_dist = Path(__file__).resolve().parents[3] / "dashboard" / "dist"
+    dashboard_dist = _resolve_dashboard_dist()
     assets_dir = dashboard_dist / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="dashboard-assets")
