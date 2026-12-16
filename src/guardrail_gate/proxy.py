@@ -76,6 +76,29 @@ def openai_payload_to_scan_request(
     )
 
 
+def _rewrite_dict_messages(
+    orig_messages: list[Any],
+    replacement_messages: list[MessageInput],
+    *,
+    start_offset: int = 0,
+    strip_trust_level: bool = False,
+) -> list[dict[str, Any]]:
+    """Copy dict message objects while aligning replacements across valid dict turns."""
+    new_msgs: list[dict[str, Any]] = []
+    rep_cursor = start_offset
+    for orig in orig_messages:
+        if not isinstance(orig, dict):
+            continue
+        copy_msg = dict(orig)
+        if strip_trust_level:
+            copy_msg.pop("trust_level", None)
+        if rep_cursor < len(replacement_messages):
+            copy_msg["content"] = replacement_messages[rep_cursor].content
+        rep_cursor += 1
+        new_msgs.append(copy_msg)
+    return new_msgs
+
+
 def apply_sanitized_openai_messages(
     body: dict[str, Any],
     sanitized: list[MessageInput] | None,
@@ -84,17 +107,11 @@ def apply_sanitized_openai_messages(
     if not sanitized:
         return body
     updated = dict(body)
-    orig_msgs = list(body.get("messages", []))
-    new_msgs: list[dict[str, Any]] = []
-    for idx, orig in enumerate(orig_msgs):
-        if not isinstance(orig, dict):
-            continue
-        copy_msg = dict(orig)
-        copy_msg.pop("trust_level", None)
-        if idx < len(sanitized):
-            copy_msg["content"] = sanitized[idx].content
-        new_msgs.append(copy_msg)
-    updated["messages"] = new_msgs
+    updated["messages"] = _rewrite_dict_messages(
+        list(body.get("messages", [])),
+        sanitized,
+        strip_trust_level=True,
+    )
     return updated
 
 
@@ -155,19 +172,12 @@ def apply_sanitized_anthropic_messages(
     if not sanitized:
         return body
     updated = dict(body)
-    has_system = bool(body.get("system"))
-    offset = 1 if has_system else 0
-    orig_msgs = list(body.get("messages", []))
-    new_msgs: list[dict[str, Any]] = []
-    for idx, orig in enumerate(orig_msgs):
-        if not isinstance(orig, dict):
-            continue
-        copy_msg = dict(orig)
-        san_idx = idx + offset
-        if san_idx < len(sanitized):
-            copy_msg["content"] = sanitized[san_idx].content
-        new_msgs.append(copy_msg)
-    updated["messages"] = new_msgs
+    offset = 1 if body.get("system") else 0
+    updated["messages"] = _rewrite_dict_messages(
+        list(body.get("messages", [])),
+        sanitized,
+        start_offset=offset,
+    )
     return updated
 
 
@@ -203,22 +213,17 @@ def apply_hardened_openai_messages(
 ) -> dict[str, Any]:
     """Rebuild OpenAI payload from Layer 4 hardened messages (may prepend canary system turn)."""
     updated = dict(body)
-    orig_msgs = list(body.get("messages", []))
+    dict_orig = [m for m in body.get("messages", []) if isinstance(m, dict)]
     new_msgs: list[dict[str, Any]] = []
     # If Layer 4 prepended a new system canary turn, preserve all original turns afterward.
-    if len(hardened) == len(orig_msgs) + 1:
+    if len(hardened) == len(dict_orig) + 1:
         new_msgs.append({"role": hardened[0].role, "content": hardened[0].content})
         offset = 1
     else:
         offset = 0
-    for idx, orig in enumerate(orig_msgs):
-        if not isinstance(orig, dict):
-            continue
-        copy_msg = dict(orig)
-        copy_msg.pop("trust_level", None)
-        if idx + offset < len(hardened):
-            copy_msg["content"] = hardened[idx + offset].content
-        new_msgs.append(copy_msg)
+    new_msgs.extend(
+        _rewrite_dict_messages(dict_orig, hardened, start_offset=offset, strip_trust_level=True)
+    )
     updated["messages"] = new_msgs
     return updated
 
@@ -233,16 +238,7 @@ def apply_hardened_anthropic_messages(
     if sys_msgs:
         updated["system"] = sys_msgs[0].content
     non_sys = [m for m in hardened if m.effective_trust_level() != TrustLevel.SYSTEM]
-    orig_msgs = list(body.get("messages", []))
-    new_msgs: list[dict[str, Any]] = []
-    for idx, orig in enumerate(orig_msgs):
-        if not isinstance(orig, dict):
-            continue
-        copy_msg = dict(orig)
-        if idx < len(non_sys):
-            copy_msg["content"] = non_sys[idx].content
-        new_msgs.append(copy_msg)
-    updated["messages"] = new_msgs
+    updated["messages"] = _rewrite_dict_messages(list(body.get("messages", [])), non_sys)
     return updated
 
 

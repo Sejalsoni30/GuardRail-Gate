@@ -11,6 +11,32 @@ from guardrail_gate.models import MessageInput, ScanDirection, ScanRequest, Scan
 from guardrail_gate.pipeline import GuardRailPipeline
 
 
+def _build_scan_request(
+    text: str | None = None,
+    *,
+    messages: list[MessageInput] | list[dict[str, Any]] | None = None,
+    direction: ScanDirection = ScanDirection.INBOUND,
+    route: str = "default",
+    session_id: str | None = None,
+    sanitize: bool = False,
+    canary_token: str | None = None,
+) -> ScanRequest:
+    parsed_msgs = (
+        [m if isinstance(m, MessageInput) else MessageInput.model_validate(m) for m in messages]
+        if messages is not None
+        else None
+    )
+    return ScanRequest(
+        text=text,
+        messages=parsed_msgs,
+        direction=direction,
+        route=route,
+        session_id=session_id,
+        sanitize=sanitize,
+        canary_token=canary_token,
+    )
+
+
 class GuardRailClient:
     """Synchronous GuardRail Gate client supporting in-process or HTTP gateway modes."""
 
@@ -47,14 +73,9 @@ class GuardRailClient:
         canary_token: str | None = None,
     ) -> ScanResponse:
         """Scan text or multi-turn messages and return a typed ScanResponse."""
-        parsed_msgs = (
-            [m if isinstance(m, MessageInput) else MessageInput.model_validate(m) for m in messages]
-            if messages is not None
-            else None
-        )
-        req = ScanRequest(
+        req = _build_scan_request(
             text=text,
-            messages=parsed_msgs,
+            messages=messages,
             direction=direction,
             route=route,
             session_id=session_id,
@@ -116,14 +137,9 @@ class AsyncGuardRailClient:
         canary_token: str | None = None,
     ) -> ScanResponse:
         """Asynchronously scan text or multi-turn messages."""
-        parsed_msgs = (
-            [m if isinstance(m, MessageInput) else MessageInput.model_validate(m) for m in messages]
-            if messages is not None
-            else None
-        )
-        req = ScanRequest(
+        req = _build_scan_request(
             text=text,
-            messages=parsed_msgs,
+            messages=messages,
             direction=direction,
             route=route,
             session_id=session_id,

@@ -80,3 +80,57 @@ def test_oversized_request_returns_413() -> None:
     client = TestClient(create_app(cfg))
     res = client.post("/v1/scan", json={"text": "A" * 2048})
     assert res.status_code == 413
+
+    bad_cl = client.post(
+        "/v1/scan",
+        headers={"Content-Length": "not-an-int"},
+        content=b'{"text":"hi"}',
+    )
+    assert bad_cl.status_code == 400
+
+    big_cl = client.post(
+        "/v1/scan",
+        headers={"Content-Length": "999999"},
+        content=b'{"text":"hi"}',
+    )
+    assert big_cl.status_code == 413
+
+
+def test_rate_limit_429_and_fail_closed_503() -> None:
+    from guardrail_gate.pipeline import GuardRailPipeline
+    from guardrail_gate.policies import TenantConfig
+    from guardrail_gate.security import sha256_hex
+    from guardrail_gate.storage import SQLiteStore
+
+    cfg = Settings(require_api_key=True, enable_layer2=False, database_path=":memory:")
+    pipe = GuardRailPipeline(settings=cfg, store=SQLiteStore(":memory:"))
+    pipe.policy_resolver.upsert_tenant(
+        TenantConfig(
+            tenant_id="tight",
+            name="Tight RL",
+            api_key_hash=sha256_hex("tight-key"),
+            rate_limit_rpm=1,
+        )
+    )
+    client = TestClient(create_app(settings=cfg, pipeline=pipe))
+    first = client.post("/v1/scan", headers={"X-API-Key": "tight-key"}, json={"text": "hi"})
+    assert first.status_code == 200
+    second = client.post("/v1/scan", headers={"X-API-Key": "tight-key"}, json={"text": "hi"})
+    assert second.status_code == 429
+    assert "Retry-After" in second.headers
+
+    # Simulate detector crash inside fail-closed pipeline -> 503 Service Unavailable
+    def _boom(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("boom")
+
+    pipe.heuristics.inspect = _boom  # type: ignore[method-assign]
+    pipe.policy_resolver.upsert_tenant(
+        TenantConfig(
+            tenant_id="errtenant",
+            name="Err Tenant",
+            api_key_hash=sha256_hex("err-key"),
+            rate_limit_rpm=100,
+        )
+    )
+    err_res = client.post("/v1/scan", headers={"X-API-Key": "err-key"}, json={"text": "hi"})
+    assert err_res.status_code == 503

@@ -284,6 +284,25 @@ def build_proxy_router(auth_dependency: Any) -> APIRouter:
                                 },
                             },
                         )
+                    if (
+                        out_verdict.action == Action.SANITIZE
+                        and out_verdict.sanitized_text is not None
+                    ):
+                        san_parts = out_verdict.sanitized_text.split("\n")
+                        part_idx = 0
+                        for blk in blocks:
+                            if isinstance(blk, dict) and blk.get("type") == "text":
+                                blk["text"] = (
+                                    out_verdict.sanitized_text
+                                    if len(text_parts) == 1
+                                    else (
+                                        san_parts[part_idx]
+                                        if part_idx < len(san_parts)
+                                        else blk.get("text", "")
+                                    )
+                                )
+                                part_idx += 1
+                        resp_content = json.dumps(parsed_ant).encode("utf-8")
             except ValueError:
                 pass
 
