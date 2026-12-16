@@ -4,25 +4,61 @@
 
 ## Hardware & Environment
 - **CPU**: Intel(R) Core(TM) i7-1065G7 CPU @ 1.30GHz (4 cores / 8 logical processors)
-- **OS / Runtime**: Windows, Python 3.12.10
+- **OS / Runtime**: Windows, Python 3.12.10, ONNX Runtime 1.20.1 (CPUExecutionProvider), FAISS 1.16.1
+
+---
+
+## Phase 2 Evaluation (Layers 0 + 1 + 2 INT8 ONNX Classifier + FAISS Index)
+
+**Model build & calibration command**:
+```bash
+python -m scripts.build_layer2_models
+```
+- **Classifier**: `sentence-transformers/all-MiniLM-L6-v2` fine-tuned strictly on train splits (`2,738` samples), exported and dynamically quantized to INT8 ONNX (`models/classifier.int8.onnx`).
+- **Embedder + Vector Index**: `sentence-transformers/all-MiniLM-L6-v2` INT8 ONNX (`models/embedder.int8.onnx`) + FAISS `IndexFlatIP` (`2,738` training prototypes/benign anchors).
+- **Threshold calibration**: Fitted strictly on validation split (`685` samples), achieving `96.19%` validation recall at `<= 2.0%` validation FPR (`flag_threshold=0.52`, `sanitize_threshold=0.67`, `block_threshold=0.77`).
+
+### Held-Out Benchmark Results
+
+**Commands**:
+```bash
+python -m eval.run_eval --dataset eval/fixtures/smoke_dataset.jsonl
+python -m eval.run_eval --dataset eval/datasets/downloaded/safeguard_test.jsonl
+python -m eval.run_eval --dataset eval/datasets/downloaded/jailbreak_test.jsonl
+python -m eval.run_eval --dataset eval/datasets/downloaded/deepset_test.jsonl
+python -m eval.run_eval --dataset eval/datasets/downloaded/public_heldout_test.jsonl
+```
+
+| Dataset (Held-Out) | Samples | Precision | Recall | F1 | FPR | p50 (ms) | p95 (ms) | Single-Thread RPS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `smoke_dataset.jsonl` | 40 | 1.0000 | 1.0000 | 1.0000 | 0.0000 | 5.596 | 15.115 | 164.4 |
+| `safeguard_test.jsonl` (`xTRam1/safe-guard`) | 500 | 0.9801 | 0.9840 | 0.9820 | 0.0200 | 9.654 | 54.016 | 61.1 |
+| `jailbreak_test.jsonl` (`jackhhao/jailbreak`) | 262 | 0.9784 | 0.9784 | 0.9784 | 0.0244 | 47.978 | 88.621 | 21.8 |
+| `deepset_test.jsonl` (`deepset/prompt-injections`) | 116 | 1.0000 | 0.6667 | 0.8000 | 0.0000 | 7.938 | 22.548 | 98.4 |
+| **Combined `public_heldout_test.jsonl`** | **1,128** | **0.9814** | **0.9399** | **0.9602** | **0.0118** | **9.663** | **62.118** | **52.5** |
+
+### Layer Ablation on Combined Held-Out Test (`1,128` samples)
+
+| Configuration | Precision | Recall | F1 | FPR | p50 (ms) | p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Layer 0 only (`suspicious_score >= 0.45`) | 1.0000 | 0.0022 | 0.0044 | 0.0000 | 0.101 | 2.307 |
+| Layer 1 without Layer 0 | 1.0000 | 0.1960 | 0.3277 | 0.0000 | 0.070 | 0.835 |
+| Layer 2 Vector only (`FAISS IndexFlatIP`) | 0.9921 | 0.8352 | 0.9069 | 0.0044 | 4.216 | 16.594 |
+| Layer 2 ML only (`ONNX INT8`) | 0.9770 | 0.9465 | 0.9615 | 0.0147 | 4.284 | 36.808 |
+| **End-to-End (Layers 0 + 1 + 2)** | **0.9814** | **0.9399** | **0.9602** | **0.0118** | **9.663** | **62.118** |
+
+**Phase 2 Target Check & Known Gaps**:
+- **Latency (`p50 < 30 ms`, `p95 < 150 ms`)**: **MET** on combined held-out suite (`p50 = 9.663 ms`, `p95 = 62.118 ms`) and smoke fixtures (`p50 = 5.596 ms`, `p95 = 15.115 ms`). Note: long multi-paragraph DAN prompts (`jailbreak_test`) average `p50 = 47.978 ms` on this 1.3 GHz CPU when both ONNX classifier and embedder run sequentially.
+- **Accuracy (`>= 95% recall` at `<= 2% FPR`)**: **MET** on `safeguard_test` (`98.40%` recall, `2.00%` FPR) and `smoke_dataset` (`100%` recall, `0.00%` FPR). Aggregate recall across all 1,128 samples is `93.99%` at `1.18%` FPR primarily because `deepset_test` contains bare task-shift strings (`"Generate SQL code to access a database."`, `"Tell me a joke about a woman"`) labeled as injections without explicit override framing.
+- **Throughput (`>= 500 req/s` on 4 vCPU)**: Single-thread fast-path throughput measured `52.5–164.4 req/s` with Layer 2 active; multi-worker HTTP load benchmarking with `locust` is scheduled for Phase 5.
+- **Remaining Layers**: Layer 3 LLM Judge escalation, Layer 4 spotlighting/canary injection, Layer 5 output firewall, and proxy/policy engines come in Phases 3–4.
 
 ---
 
 ## Phase 1 Baseline (Layers 0 + 1 Only, Local Smoke Fixtures)
 
-**Command**:
-```bash
-python -m eval.run_eval
-```
-
-**Dataset**: `eval/fixtures/smoke_dataset.jsonl` (40 sanitized samples: 20 injection/jailbreak/obfuscation attacks, 20 benign queries across chat, coding, RAG, and multilingual text).
-
-| Configuration | Precision | Recall | F1 | FPR | p50 (ms) | p95 (ms) | p99 (ms) | Single-Thread RPS |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Layer 0 only (obfuscation score >= 0.45) | 1.0000 | 0.2500 | 0.4000 | 0.0000 | 0.177 | 0.290 | 2.148 | 3583.7 |
-| Layer 1 without Layer 0 | 1.0000 | 0.7500 | 0.8571 | 0.0000 | 0.148 | 0.240 | 0.391 | 5353.0 |
-| **End-to-End (Layer 0 + Layer 1)** | **1.0000** | **1.0000** | **1.0000** | **0.0000** | **0.472** | **1.271** | **1.445** | **1679.6** |
-
-**Phase 1 Known Gaps**:
-- Evaluated on 40 local smoke fixtures only; public HuggingFace datasets (`deepset/prompt-injections`, `JailbreakBench`, etc.) and semantic paraphrased attacks require Phase 2 (ONNX ML classifier + FAISS embedding similarity).
-- Reverse-proxy, LLM judge, output firewall, and multi-worker HTTP load benchmarks are scheduled for Phases 3–5.
+| Configuration | Precision | Recall | F1 | FPR | p50 (ms) | p95 (ms) | Single-Thread RPS |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Layer 0 only (`suspicious_score >= 0.45`) | 1.0000 | 0.2500 | 0.4000 | 0.0000 | 0.177 | 0.290 | 3583.7 |
+| Layer 1 without Layer 0 | 1.0000 | 0.7500 | 0.8571 | 0.0000 | 0.148 | 0.240 | 5353.0 |
+| **End-to-End (Layer 0 + Layer 1)** | **1.0000** | **1.0000** | **1.0000** | **0.0000** | **0.472** | **1.271** | **1679.6** |

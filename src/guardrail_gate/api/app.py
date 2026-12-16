@@ -6,9 +6,10 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from guardrail_gate import __version__
+from guardrail_gate.api.landing import LANDING_HTML
 from guardrail_gate.config import Settings, get_settings
 from guardrail_gate.detectors.layer0_normalizer import InputLimitExceededError
 from guardrail_gate.models import ScanRequest, ScanResponse
@@ -75,16 +76,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
         return await call_next(request)
 
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def landing_page() -> str:
+        return LANDING_HTML
+
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
 
     @app.get("/readyz")
-    async def readyz() -> dict[str, str | int]:
+    async def readyz() -> dict[str, str | int | bool]:
         return {
             "status": "ready",
             "rules_version": pipeline.heuristics.rules_version,
             "rule_count": pipeline.heuristics.rule_count,
+            "ml_loaded": pipeline.ml_classifier is not None,
+            "vector_loaded": pipeline.vector_detector is not None,
         }
 
     @app.post("/v1/scan", response_model=ScanResponse)

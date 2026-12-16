@@ -29,11 +29,37 @@ class Settings(BaseSettings):
     port: int = 8080
     log_level: str = "INFO"
 
-    # Paths to policy and rule definitions
+    # Paths to policy, rule, and Layer 2 ML model definitions
     rules_path: Path = Field(default_factory=lambda: _project_root() / "config" / "rules.v1.yaml")
     policy_path: Path = Field(
         default_factory=lambda: _project_root() / "config" / "policy.default.yaml"
     )
+    models_dir: Path = Field(default_factory=lambda: _project_root() / "models")
+    enable_layer2: bool = True
+    require_ml_models: bool = False
+    classifier_model_path: Path = Field(
+        default_factory=lambda: _project_root() / "models" / "classifier.int8.onnx"
+    )
+    classifier_tokenizer_path: Path = Field(
+        default_factory=lambda: _project_root() / "models" / "classifier_tokenizer.json"
+    )
+    embedder_model_path: Path = Field(
+        default_factory=lambda: _project_root() / "models" / "embedder.int8.onnx"
+    )
+    embedder_tokenizer_path: Path = Field(
+        default_factory=lambda: _project_root() / "models" / "embedder_tokenizer.json"
+    )
+    vector_index_path: Path = Field(
+        default_factory=lambda: _project_root() / "models" / "attack_index.faiss"
+    )
+    vector_metadata_path: Path = Field(
+        default_factory=lambda: _project_root() / "models" / "attack_metadata.json"
+    )
+    calibration_path: Path = Field(
+        default_factory=lambda: _project_root() / "models" / "calibration.json"
+    )
+    ml_max_length: int = Field(default=256, ge=32, le=512)
+    onnx_intra_op_threads: int = Field(default=2, ge=1, le=16)
 
     # Security bounds against resource exhaustion / decompression bombs / ReDoS
     max_input_bytes: int = Field(default=262_144, ge=1024, le=4_194_304)

@@ -1,0 +1,11 @@
+{
+  "temperature": 1.3355,
+  "bias": -1.0912,
+  "ml_weight": 0.72,
+  "vector_weight": 0.28,
+  "heuristic_weight": 0.55,
+  "flag_threshold": 0.52,
+  "sanitize_threshold": 0.67,
+  "block_threshold": 0.77,
+  "validation_recall_at_2pct_fpr": 0.9619
+}

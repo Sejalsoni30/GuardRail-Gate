@@ -1,4 +1,4 @@
-"""Core GuardRail Gate scanning pipeline (Phase 1: Layer 0 + Layer 1 + basic decision)."""
+"""Core GuardRail Gate scanning pipeline (Layers 0-2 with short-circuiting)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from guardrail_gate.config import Settings, get_settings
 from guardrail_gate.detectors.base import ScanContext
 from guardrail_gate.detectors.layer0_normalizer import Normalizer
 from guardrail_gate.detectors.layer1_heuristics import HeuristicsDetector
+from guardrail_gate.detectors.layer2_ml import CalibrationParams, ONNXClassifierDetector
+from guardrail_gate.detectors.layer2_vector import ONNXTextEmbedder, VectorSimilarityDetector
 from guardrail_gate.models import (
     Action,
     DetectorResult,
@@ -52,9 +54,14 @@ def _neutralize_spans(text: str, spans: list[EvidenceSpan]) -> str:
 
 
 class GuardRailPipeline:
-    """Fast-path scanning pipeline orchestrating Layers 0-1 (extensible in Phases 2-4)."""
+    """Layered scanning pipeline orchestrating Layers 0, 1, and optional 2 (ML + Vector)."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        ml_classifier: ONNXClassifierDetector | None = None,
+        vector_detector: VectorSimilarityDetector | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
         self.normalizer = Normalizer(
             max_input_bytes=self.settings.max_input_bytes,
@@ -66,6 +73,91 @@ class GuardRailPipeline:
             rules_path=self.settings.rules_path,
             regex_timeout_ms=self.settings.regex_timeout_ms,
         )
+        self.calibration = CalibrationParams.from_json(self.settings.calibration_path)
+        self.ml_classifier = ml_classifier or self._load_ml_classifier()
+        self.vector_detector = vector_detector or self._load_vector_detector()
+
+    def _load_ml_classifier(self) -> ONNXClassifierDetector | None:
+        if not self.settings.enable_layer2:
+            return None
+        model_p = self.settings.classifier_model_path
+        tok_p = self.settings.classifier_tokenizer_path
+        if model_p.exists() and tok_p.exists():
+            return ONNXClassifierDetector(
+                model_path=model_p,
+                tokenizer_path=tok_p,
+                calibration_path=self.settings.calibration_path,
+                max_length=self.settings.ml_max_length,
+                intra_op_threads=self.settings.onnx_intra_op_threads,
+            )
+        if self.settings.require_ml_models:
+            raise FileNotFoundError(f"Layer 2 ONNX classifier missing at {model_p} / {tok_p}.")
+        return None
+
+    def _load_vector_detector(self) -> VectorSimilarityDetector | None:
+        if not self.settings.enable_layer2:
+            return None
+        emb_p = self.settings.embedder_model_path
+        emb_tok = self.settings.embedder_tokenizer_path
+        idx_p = self.settings.vector_index_path
+        meta_p = self.settings.vector_metadata_path
+        if emb_p.exists() and emb_tok.exists() and idx_p.exists() and meta_p.exists():
+            embedder = ONNXTextEmbedder(
+                model_path=emb_p,
+                tokenizer_path=emb_tok,
+                max_length=min(128, self.settings.ml_max_length),
+                intra_op_threads=self.settings.onnx_intra_op_threads,
+            )
+            return VectorSimilarityDetector(
+                embedder=embedder,
+                index_path=idx_p,
+                metadata_path=meta_p,
+            )
+        if self.settings.require_ml_models:
+            raise FileNotFoundError(
+                f"Layer 2 vector index or embedder missing under {self.settings.models_dir}."
+            )
+        return None
+
+    def _fuse_layer_scores(
+        self,
+        l1_score: float,
+        ml_score: float | None,
+        vec_score: float | None,
+        trust: TrustLevel,
+    ) -> float:
+        """Fuse Layer 1 + Layer 2 signals with trust weighting without diluting strong rules."""
+        multiplier = _TRUST_MULTIPLIERS.get(trust, 1.0)
+        l1_eff = min(1.0, l1_score * multiplier)
+
+        if ml_score is None and vec_score is None:
+            return l1_eff
+
+        ml_val = ml_score if ml_score is not None else 0.0
+        vec_val = vec_score if vec_score is not None else 0.0
+
+        if ml_score is not None and vec_score is not None:
+            w_ml = self.calibration.ml_weight
+            w_vec = self.calibration.vector_weight
+            denom = max(1e-6, w_ml + w_vec)
+            l2_fused = (w_ml * ml_val + w_vec * vec_val) / denom
+            if ml_val >= 0.55 and vec_val >= 0.55:
+                l2_fused = min(1.0, l2_fused + 0.08)
+            elif ml_val >= 0.90:
+                l2_fused = max(l2_fused, 0.85 * ml_val)
+        elif ml_score is not None:
+            l2_fused = ml_val
+        else:
+            l2_fused = vec_val
+
+        # System prompts get reduced weight on ML/vector checks to avoid blocking legitimate
+        # developer instructions that discuss rules or safety boundaries.
+        l2_eff = min(1.0, l2_fused * (0.40 if trust == TrustLevel.SYSTEM else multiplier))
+
+        combined = max(l1_eff, l2_eff)
+        if l1_eff >= 0.35 and l2_eff >= 0.45:
+            combined = min(1.0, 1.0 - (1.0 - l1_eff) * (1.0 - 0.5 * l2_eff))
+        return combined
 
     def scan(self, request: ScanRequest, tenant_id: str = "default") -> ScanResponse:
         """Inspect single text or multi-turn message list and return a gated verdict."""
@@ -105,17 +197,38 @@ class GuardRailPipeline:
                 artifact=artifact,
             )
 
-            # System prompts are trusted developer context; skip aggressive user-injection blocking
-            # on explicit system role messages unless decode bombs occur.
             l1_res = self.heuristics.inspect(artifact.canonical_text, ctx)
             l1_res.metadata["message_index"] = idx
             l1_res.metadata["trust_level"] = trust.value
             all_results.append(l1_res)
-
-            multiplier = _TRUST_MULTIPLIERS.get(trust, 1.0)
-            effective_score = min(1.0, l1_res.score * multiplier)
-            max_effective_score = max(max_effective_score, effective_score)
             all_reasons.extend(l1_res.labels)
+
+            l1_eff = min(1.0, l1_res.score * _TRUST_MULTIPLIERS.get(trust, 1.0))
+            ml_score: float | None = None
+            vec_score: float | None = None
+
+            short_circuited = (
+                trust != TrustLevel.SYSTEM and l1_eff >= self.settings.short_circuit_threshold
+            )
+            l1_res.metadata["short_circuited"] = short_circuited
+
+            if not short_circuited and trust != TrustLevel.SYSTEM:
+                if self.ml_classifier is not None:
+                    ml_res = self.ml_classifier.inspect(artifact.canonical_text, ctx)
+                    ml_res.metadata["message_index"] = idx
+                    all_results.append(ml_res)
+                    all_reasons.extend(ml_res.labels)
+                    ml_score = ml_res.score
+
+                if self.vector_detector is not None:
+                    vec_res = self.vector_detector.inspect(artifact.canonical_text, ctx)
+                    vec_res.metadata["message_index"] = idx
+                    all_results.append(vec_res)
+                    all_reasons.extend(vec_res.labels)
+                    vec_score = vec_res.score
+
+            effective_score = self._fuse_layer_scores(l1_res.score, ml_score, vec_score, trust)
+            max_effective_score = max(max_effective_score, effective_score)
 
             sanitized_content = _neutralize_spans(artifact.canonical_text, l1_res.evidence_spans)
             sanitized_messages.append(
@@ -127,7 +240,6 @@ class GuardRailPipeline:
                 )
             )
 
-        # Cross-turn payload-splitting check across consecutive user/tool turns.
         user_turns = [
             m.content
             for m in messages
@@ -147,13 +259,28 @@ class GuardRailPipeline:
                     session_id=request.session_id,
                     artifact=win_artifact,
                 )
-                win_res = self.heuristics.inspect(win_artifact.canonical_text, win_ctx)
-                win_res.metadata["cross_turn_window"] = True
-                if win_res.score > max_effective_score:
-                    max_effective_score = win_res.score
-                    all_reasons.extend(win_res.labels)
+                win_l1 = self.heuristics.inspect(win_artifact.canonical_text, win_ctx)
+                win_l1.metadata["cross_turn_window"] = True
+                win_ml_score: float | None = None
+                if (
+                    win_l1.score < self.settings.short_circuit_threshold
+                    and self.ml_classifier is not None
+                ):
+                    win_ml = self.ml_classifier.inspect(win_artifact.canonical_text, win_ctx)
+                    win_ml.metadata["cross_turn_window"] = True
+                    win_ml_score = win_ml.score
+                    if win_ml.score >= self.settings.flag_threshold:
+                        all_results.append(win_ml)
+                        all_reasons.extend(win_ml.labels)
+
+                win_fused = self._fuse_layer_scores(
+                    win_l1.score, win_ml_score, None, TrustLevel.USER
+                )
+                if win_fused > max_effective_score:
+                    max_effective_score = win_fused
+                    all_reasons.extend(win_l1.labels)
                     all_reasons.append("multi_turn.payload_splitting")
-                    all_results.append(win_res)
+                    all_results.append(win_l1)
 
         action = self._decide(max_effective_score, force_sanitize=request.sanitize)
         confidence = self._compute_confidence(max_effective_score, action)
@@ -182,23 +309,39 @@ class GuardRailPipeline:
             latency_ms=round(total_ms, 3),
         )
 
+    def _thresholds(self) -> tuple[float, float, float]:
+        if (self.ml_classifier is not None or self.vector_detector is not None) and (
+            self.settings.calibration_path.exists()
+        ):
+            return (
+                self.calibration.flag_threshold,
+                self.calibration.sanitize_threshold,
+                self.calibration.block_threshold,
+            )
+        return (
+            self.settings.flag_threshold,
+            self.settings.sanitize_threshold,
+            self.settings.block_threshold,
+        )
+
     def _decide(self, risk_score: float, *, force_sanitize: bool) -> Action:
-        if force_sanitize and risk_score >= self.settings.flag_threshold:
+        flag_th, san_th, blk_th = self._thresholds()
+        if force_sanitize and risk_score >= flag_th:
             if risk_score >= self.settings.short_circuit_threshold:
                 return Action.BLOCK
             return Action.SANITIZE
-        if risk_score >= self.settings.block_threshold:
+        if risk_score >= blk_th:
             return Action.BLOCK
-        if risk_score >= self.settings.sanitize_threshold:
+        if risk_score >= san_th:
             return Action.SANITIZE
-        if risk_score >= self.settings.flag_threshold:
+        if risk_score >= flag_th:
             return Action.FLAG
         return Action.ALLOW
 
     def _compute_confidence(self, risk_score: float, action: Action) -> float:
+        flag_th, _, _ = self._thresholds()
         if action == Action.ALLOW:
             return max(0.5, 1.0 - risk_score)
         if action == Action.BLOCK:
             return max(0.5, risk_score)
-        # Flag / sanitize lie in the intermediate confidence band.
-        return max(0.5, min(0.95, 0.5 + abs(risk_score - self.settings.flag_threshold)))
+        return max(0.5, min(0.95, 0.5 + abs(risk_score - flag_th)))

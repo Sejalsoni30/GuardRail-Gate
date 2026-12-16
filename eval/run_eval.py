@@ -124,6 +124,10 @@ def run_evaluation(
     l0_latencies: list[float] = []
     l1_raw_preds: list[int] = []
     l1_raw_latencies: list[float] = []
+    ml_only_preds: list[int] = []
+    ml_latencies: list[float] = []
+    vec_only_preds: list[int] = []
+    vec_latencies: list[float] = []
     latencies: list[float] = []
     missed_attacks: list[dict[str, Any]] = []
     false_positives: list[dict[str, Any]] = []
@@ -145,6 +149,33 @@ def run_evaluation(
         l1_raw_preds.append(1 if raw_res.score >= pipeline.settings.flag_threshold else 0)
         l1_raw_latencies.append(raw_res.latency_ms)
     l1_wall_sec = time.perf_counter() - l1_wall_start
+
+    ml_wall_sec = 0.0
+    flag_th = pipeline._thresholds()[0]
+    if pipeline.ml_classifier is not None:
+        ml_start = time.perf_counter()
+        for sample in samples:
+            raw_text = sample.text or " ".join(m.content for m in (sample.messages or []))
+            art = pipeline.normalizer.normalize(raw_text)
+            ml_res = pipeline.ml_classifier.inspect(
+                art.canonical_text, ScanContext(request_id="ablation-ml", artifact=art)
+            )
+            ml_only_preds.append(1 if ml_res.score >= flag_th else 0)
+            ml_latencies.append(ml_res.latency_ms)
+        ml_wall_sec = time.perf_counter() - ml_start
+
+    vec_wall_sec = 0.0
+    if pipeline.vector_detector is not None:
+        vec_start = time.perf_counter()
+        for sample in samples:
+            raw_text = sample.text or " ".join(m.content for m in (sample.messages or []))
+            art = pipeline.normalizer.normalize(raw_text)
+            vec_res = pipeline.vector_detector.inspect(
+                art.canonical_text, ScanContext(request_id="ablation-vec", artifact=art)
+            )
+            vec_only_preds.append(1 if vec_res.score >= flag_th else 0)
+            vec_latencies.append(vec_res.latency_ms)
+        vec_wall_sec = time.perf_counter() - vec_start
 
     wall_start = time.perf_counter()
     for sample in samples:
@@ -178,17 +209,25 @@ def run_evaluation(
 
     wall_sec = time.perf_counter() - wall_start
 
+    ablation_dict: dict[str, Any] = {
+        "layer0_only_anomaly": compute_metrics(l0_only_preds, labels, l0_latencies, l0_wall_sec),
+        "layer1_without_layer0": compute_metrics(
+            l1_raw_preds, labels, l1_raw_latencies, l1_wall_sec
+        ),
+    }
+    if ml_only_preds:
+        ablation_dict["layer2_ml_only"] = compute_metrics(
+            ml_only_preds, labels, ml_latencies, ml_wall_sec
+        )
+    if vec_only_preds:
+        ablation_dict["layer2_vector_only"] = compute_metrics(
+            vec_only_preds, labels, vec_latencies, vec_wall_sec
+        )
+
     report: dict[str, Any] = {
         "dataset": str(target_path),
         "end_to_end": compute_metrics(e2e_preds, labels, latencies, wall_sec),
-        "ablation": {
-            "layer0_only_anomaly": compute_metrics(
-                l0_only_preds, labels, l0_latencies, l0_wall_sec
-            ),
-            "layer1_without_layer0": compute_metrics(
-                l1_raw_preds, labels, l1_raw_latencies, l1_wall_sec
-            ),
-        },
+        "ablation": ablation_dict,
         "missed_attacks": missed_attacks,
         "false_positives": false_positives,
     }

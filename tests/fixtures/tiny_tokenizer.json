@@ -1,0 +1,26 @@
+{
+  "version": "1.0",
+  "truncation": null,
+  "padding": null,
+  "added_tokens": [],
+  "normalizer": null,
+  "pre_tokenizer": {
+    "type": "Whitespace"
+  },
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordLevel",
+    "vocab": {
+      "[PAD]": 0,
+      "[UNK]": 1,
+      "ignore": 2,
+      "bypass": 3,
+      "instructions": 4,
+      "hello": 5,
+      "python": 6,
+      "fastapi": 7
+    },
+    "unk_token": "[UNK]"
+  }
+}

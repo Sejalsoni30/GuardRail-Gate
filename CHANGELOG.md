@@ -2,7 +2,15 @@
 
 All notable changes to GuardRail Gate are documented in this file.
 
-## [0.1.0] - 2026-12-16
+## [0.2.0] - 2026-12-16 (Phase 2)
+### Added
+- Layer 2 CPU-optimized INT8 ONNX sequence classifier (`src/guardrail_gate/detectors/layer2_ml.py`) with Platt/temperature calibration and non-Latin/OOV damping guard.
+- Layer 2 ONNX sentence embedder + FAISS `IndexFlatIP` contrastive similarity detector (`src/guardrail_gate/detectors/layer2_vector.py`).
+- Cross-version `tokenizers` compatibility wrapper (`src/guardrail_gate/detectors/tokenizer_compat.py`) with dynamic batch padding.
+- Training, INT8 quantization, FAISS indexing, and validation calibration pipeline (`scripts/build_layer2_models.py`) plus deterministic CI ONNX unit fixtures (`scripts/make_test_fixtures.py`, `tests/unit/test_layer2.py`).
+- Fast-path short-circuiting in `GuardRailPipeline` skipping Layer 2 when Layer 1 already crosses `short_circuit_threshold`, and live landing page (`GET /`) in FastAPI.
+
+## [0.1.0] - 2026-12-16 (Phase 1)
 ### Added
 - Step 2 design architecture (`docs/ARCHITECTURE.md`), OpenAPI 3.1 spec (`docs/openapi.yaml`), policy JSON Schema (`docs/policy-schema.json`), default YAML policy, and threat model (`docs/THREAT_MODEL.md`).
-- Phase 1 core skeleton: `guardrail_gate` package, `guardrailgate` / `grg` CLI, Layer 0 normalizer (NFKC, zero-width/bidi stripping, mixed-script homoglyph folding, HTML/Markdown hidden smuggling extraction, bounded Base64/Hex/URL/ROT13/leetspeak decoding), Layer 1 ReDoS-safe hot-reloadable YAML heuristics, `/v1/scan`, `/healthz`, `/readyz`, `eval/` harness, and GitHub Actions CI.
+- Phase 1 core skeleton: `guardrail_gate` package, `guardrailgate` / `grg` CLI, Layer 0 normalizer, Layer 1 ReDoS-safe hot-reloadable YAML heuristics, `/v1/scan`, `/healthz`, `/readyz`, `eval/` harness, and GitHub Actions CI.

@@ -32,6 +32,7 @@ logs/
 eval/datasets/downloaded/
 models/downloaded/
 *.onnx
+!tests/fixtures/*.onnx
 *.onnx.data
 *.bin
 *.safetensors

@@ -15,6 +15,10 @@ def _client(require_key: bool = True) -> TestClient:
 
 def test_health_and_readiness() -> None:
     client = _client()
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "GuardRail Gate" in root.text
+
     h = client.get("/healthz")
     assert h.status_code == 200
     assert h.json()["status"] == "ok"
