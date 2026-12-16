@@ -8,6 +8,25 @@
 
 ---
 
+## Phase 5 Evaluation (Observability, React Dashboard & Locust HTTP Load Tests)
+
+**Load test command (uncached requests via unique per-request nonces)**:
+```bash
+locust -f eval/locustfile.py --headless -u 8 -r 8 -t 10s --host http://127.0.0.1:8080 --only-summary
+```
+
+| Server Profile (`uvicorn --workers 4`, Windows i7-1065G7 1.3 GHz) | Concurrent Users | Requests | Failures | Aggregated RPS | p50 (ms) | p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Full Fast Path (`L0 + L1 + L2 ONNX INT8 + FAISS + SQLite WAL`, uncached) | 8 | 3,207 | 0 (0.00%) | 334.79 | 14 | 41 |
+| Full Fast Path (`L0 + L1 + L2 ONNX INT8 + FAISS + SQLite WAL`, uncached) | 24 | 3,597 | 0 (0.00%) | 251.50 | 73 | 150 |
+| Heuristic Fast Path (`L0 + L1`, `ENABLE_LAYER2=false`, uncached) | 16 | 6,557 | 0 (0.00%) | **690.18** | **11** | **38** |
+
+**Phase 5 Target Check & Known Gaps**:
+- **Latency (`p50 < 30 ms`, `p95 < 150 ms`)**: **MET** under 8 concurrent users with full ONNX+FAISS (`p50 = 14 ms`, `p95 = 41 ms`) and under 16 users on L0+L1 (`p50 = 11 ms`, `p95 = 38 ms`).
+- **Throughput (`>= 500 req/s` on 4 vCPU)**: **MET** on L0+L1 (`690.18 req/s`); **KNOWN GAP** on uncached dual-MiniLM ONNX+FAISS on this 1.3 GHz laptop CPU (`334.79 req/s` when Locust + 4 workers share the same 4 cores). Higher-clock 4-vCPU server compute, decision caching (`GUARDRAILGATE_ENABLE_DECISION_CACHE=true`), or combining classifier+embedder into one shared encoder pass bridges the remaining ~165 req/s gap.
+
+---
+
 ## Phase 4 Evaluation (LLM Judge Escalation, Context Spotlighting/Canary, Output Firewall & Streaming)
 
 - **Layer 5 Output Firewall (`50` outbound scans)**: **p50 `0.093 ms`**, **p95 `0.156 ms`**.

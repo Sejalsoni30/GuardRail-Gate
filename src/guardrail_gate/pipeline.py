@@ -31,6 +31,7 @@ from guardrail_gate.models import (
     ScanResponse,
     TrustLevel,
 )
+from guardrail_gate.observability import get_tracer, observe_scan
 from guardrail_gate.policies import PolicyProfile, PolicyResolver
 from guardrail_gate.security import redact_pii, salted_hash, sanitize_log_field
 from guardrail_gate.storage import (
@@ -255,6 +256,16 @@ class GuardRailPipeline:
 
     def scan(self, request: ScanRequest, tenant_id: str = "default") -> ScanResponse:
         """Inspect single text or multi-turn message list and return a gated verdict."""
+        tracer = get_tracer()
+        with tracer.start_as_current_span("guardrail.scan") as span:
+            span.set_attribute("guardrail.route", request.route)
+            span.set_attribute("guardrail.direction", request.direction.value)
+            resp = self._scan_inner(request, tenant_id=tenant_id)
+            span.set_attribute("guardrail.action", resp.action.value)
+            span.set_attribute("guardrail.risk_score", resp.risk_score)
+            return resp
+
+    def _scan_inner(self, request: ScanRequest, tenant_id: str = "default") -> ScanResponse:
         overall_start = time.perf_counter()
         request_id = f"req_{uuid.uuid4().hex[:16]}"
         policy = self.policy_resolver.resolve(tenant_id=tenant_id, route=request.route)
@@ -705,6 +716,16 @@ class GuardRailPipeline:
                     content_hash=content_hash,
                 )
             )
+        observe_scan(resp, route=request.route, direction=request.direction.value)
+        logger.info(
+            "scan_completed",
+            extra={
+                "request_id": resp.request_id,
+                "action": resp.action.value,
+                "route": request.route,
+                "latency_ms": resp.latency_ms,
+            },
+        )
 
     def _decide(
         self,

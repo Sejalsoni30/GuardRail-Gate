@@ -130,6 +130,7 @@ class SQLiteStore:
         with self._lock, self._conn:
             if self._db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode=WAL;")
+                self._conn.execute("PRAGMA synchronous=NORMAL;")
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS audit_events (

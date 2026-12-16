@@ -2,6 +2,13 @@
 
 All notable changes to GuardRail Gate are documented in this file.
 
+## [0.5.0] - 2026-12-16 (Phase 5)
+### Added
+- Prometheus metrics (`GET /metrics`), OpenTelemetry tracing spans, and PII-safe structured JSON logging (`src/guardrail_gate/observability.py`).
+- React + Vite + TypeScript Security Operations Admin Dashboard (`dashboard/`) featuring live traffic KPIs, top triggered rules, latency histograms, interactive `/v1/scan` tester, allow/deny list CRUD, audit log viewer, and flagged review queue triage.
+- HTTP security response headers (`nosniff`, `DENY`, `no-referrer`, `no-store`) and SQLite WAL `synchronous=NORMAL` optimization.
+- Locust (`eval/locustfile.py`) and k6 (`eval/k6_load_test.js`) load test suites with measured multi-worker benchmarks.
+
 ## [0.4.0] - 2026-12-16 (Phase 4)
 ### Added
 - Layer 3 hardened LLM-as-Judge (`src/guardrail_gate/detectors/layer3_judge.py`) with per-call cryptographic nonce delimiters, strict JSON parsing + score clamping, timeout guard (`650 ms`), thread-safe circuit breaker, and OpenAI/Anthropic/callable adapters.

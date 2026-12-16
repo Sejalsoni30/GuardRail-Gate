@@ -1,10 +1,12 @@
 """FastAPI gateway factory mounting scan, reverse-proxy, and admin/policy endpoints."""
 
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from guardrail_gate import __version__
 from guardrail_gate.api.landing import LANDING_HTML
@@ -13,6 +15,7 @@ from guardrail_gate.api.routes_proxy import build_proxy_router
 from guardrail_gate.config import Settings, get_settings
 from guardrail_gate.detectors.layer0_normalizer import InputLimitExceededError
 from guardrail_gate.models import ScanRequest, ScanResponse
+from guardrail_gate.observability import configure_json_logging, render_prometheus_metrics
 from guardrail_gate.pipeline import FailClosedError, GuardRailPipeline
 from guardrail_gate.policies import TenantConfig
 
@@ -66,6 +69,7 @@ def create_app(
 ) -> FastAPI:
     """Construct a configured FastAPI application instance."""
     cfg = settings or get_settings()
+    configure_json_logging(cfg.log_level)
     pipe = pipeline or GuardRailPipeline(settings=cfg)
 
     app = FastAPI(
@@ -95,15 +99,33 @@ def create_app(
                     content={"detail": "Invalid Content-Length header."},
                 )
         response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith("/v1/"):
+            response.headers["Cache-Control"] = "no-store"
         rl = getattr(request.state, "rate_limit", None)
         if rl is not None:
             response.headers["X-RateLimit-Limit"] = str(rl.limit)
             response.headers["X-RateLimit-Remaining"] = str(rl.remaining)
         return response
 
+    dashboard_dist = Path(__file__).resolve().parents[3] / "dashboard" / "dist"
+    assets_dir = dashboard_dist / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="dashboard-assets")
+
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def landing_page() -> str:
-        return LANDING_HTML
+    async def landing_page() -> Response:
+        index_file = dashboard_dist / "index.html"
+        if index_file.exists():
+            return FileResponse(str(index_file), media_type="text/html")
+        return HTMLResponse(content=LANDING_HTML)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics() -> Response:
+        payload, content_type = render_prometheus_metrics()
+        return Response(content=payload, media_type=content_type)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
