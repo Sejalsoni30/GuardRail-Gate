@@ -5,12 +5,13 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, Security, status
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
 from guardrail_gate import __version__
-from guardrail_gate.api.landing import LANDING_HTML
+from guardrail_gate.api.landing import LANDING_HTML, LOGO_SVG, wrap_swagger_ui_html
 from guardrail_gate.api.routes_admin import build_admin_router
 from guardrail_gate.api.routes_proxy import build_proxy_router
 from guardrail_gate.config import Settings, get_settings
@@ -22,16 +23,6 @@ from guardrail_gate.policies import TenantConfig
 
 _API_KEY_SCHEME = APIKeyHeader(name="X-API-Key", auto_error=False)
 _BEARER_SCHEME = HTTPBearer(auto_error=False)
-
-_FAVICON_SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-    '<rect width="64" height="64" rx="14" fill="#0b1020"/>'
-    '<path d="M32 10L50 18v14c0 12-7.8 20.4-18 24-10.2-3.6-18-12-18-24V18l18-8z" '
-    'fill="#1d4ed8" stroke="#60a5fa" stroke-width="3"/>'
-    '<path d="M24 32l6 6 11-12" fill="none" stroke="#e2e8f0" stroke-width="4" '
-    'stroke-linecap="round" stroke-linejoin="round"/>'
-    "</svg>"
-)
 
 
 def _verify_tenant_and_rate_limit(
@@ -90,6 +81,8 @@ def create_app(
         title="GuardRail Gate",
         version=__version__,
         description="Real-time prompt injection and jailbreak protection for any LLM.",
+        docs_url=None,
+        redoc_url=None,
     )
     app.state.settings = cfg
     app.state.pipeline = pipe
@@ -131,7 +124,25 @@ def create_app(
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> Response:
-        return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
+        return Response(content=LOGO_SVG, media_type="image/svg+xml")
+
+    @app.get("/docs", include_in_schema=False)
+    async def themed_swagger_docs() -> HTMLResponse:
+        raw = get_swagger_ui_html(
+            openapi_url=app.openapi_url or "/openapi.json",
+            title=f"{app.title} — OpenAPI Docs",
+            swagger_favicon_url="/favicon.ico",
+        )
+        body = bytes(raw.body).decode("utf-8")
+        return HTMLResponse(content=wrap_swagger_ui_html(body))
+
+    @app.get("/redoc", include_in_schema=False)
+    async def themed_redoc_docs() -> HTMLResponse:
+        return get_redoc_html(
+            openapi_url=app.openapi_url or "/openapi.json",
+            title=f"{app.title} — API Reference",
+            redoc_favicon_url="/favicon.ico",
+        )
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def landing_page() -> Response:

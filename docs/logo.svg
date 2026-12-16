@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="GuardRail Gate">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#292524" stroke="#44403C" stroke-width="2" />
+  <path
+    d="M32 10L50 18v14c0 12-7.8 20.4-18 24-10.2-3.6-18-12-18-24V18l18-8z"
+    fill="#1C1917"
+    stroke="#F59E0B"
+    stroke-width="3"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M24 32l6 6 11-12"
+    fill="none"
+    stroke="#FCD34D"
+    stroke-width="4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

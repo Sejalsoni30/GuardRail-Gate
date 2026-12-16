@@ -1,6 +1,16 @@
-# GuardRail Gate
+<p align="left">
+  <img src="docs/logo.svg" alt="GuardRail Gate logo" width="52" align="left" />
+  <h1>GuardRail Gate</h1>
+</p>
 
 > **The gate every prompt must pass: real-time injection and jailbreak protection for any LLM.**
+
+![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-F59E0B?style=flat-square&labelColor=1C1917)
+![License Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-FCD34D?style=flat-square&labelColor=1C1917)
+![Fast Path p50 9.66ms](https://img.shields.io/badge/Fast--Path%20p50-9.66%20ms-22C55E?style=flat-square&labelColor=1C1917)
+![Mode Sanitize](https://img.shields.io/badge/Actions-Allow%20%7C%20Sanitize%20%7C%20Flag%20%7C%20Block-3B82F6?style=flat-square&labelColor=1C1917)
+![UI Theme Warm Amber Dark](https://img.shields.io/badge/UI%20Theme-Amber%20Dark%20%2F%20Light-F59E0B?style=flat-square&labelColor=1C1917)
+![Fail Closed Default](https://img.shields.io/badge/Default%20Policy-Fail--Closed-EF4444?style=flat-square&labelColor=1C1917)
 
 GuardRail Gate (`guardrail_gate`) is a low-latency, multi-layered prompt-injection and jailbreak firewall sitting between client applications (chat UIs, RAG pipelines, AI agents) and any upstream LLM provider.
 

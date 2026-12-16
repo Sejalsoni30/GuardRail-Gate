@@ -30,6 +30,12 @@ def test_health_and_readiness() -> None:
     fav = client.get("/favicon.ico")
     assert fav.status_code == 200
     assert "image/svg+xml" in fav.headers["content-type"]
+    assert "#F59E0B" in fav.text
+
+    docs_res = client.get("/docs")
+    assert docs_res.status_code == 200
+    assert "--color-primary: #F59E0B" in docs_res.text
+    assert "grg-theme" in docs_res.text
 
     schema = client.get("/openapi.json")
     assert schema.status_code == 200

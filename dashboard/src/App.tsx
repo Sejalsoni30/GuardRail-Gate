@@ -49,9 +49,182 @@ interface ListItem {
   reason: string;
 }
 
+interface EvidenceSpanItem {
+  layer?: number;
+  rule_id?: string;
+  label?: string;
+  start?: number;
+  end?: number;
+  snippet?: string;
+}
+
+interface LayerResultItem {
+  layer?: number;
+  evidence_spans?: EvidenceSpanItem[];
+}
+
+type ThemeMode = 'dark' | 'light';
 type TabKey = 'overview' | 'review' | 'scanner' | 'lists' | 'audit';
+type DecisionKind = 'allow' | 'sanitize' | 'flag' | 'block';
+
+function normalizeDecision(action: unknown): DecisionKind {
+  if (action === 'allow' || action === 'sanitize' || action === 'flag' || action === 'block') {
+    return action;
+  }
+  return 'flag';
+}
+
+function BrandLogo() {
+  return (
+    <svg
+      className="brand-logo"
+      viewBox="0 0 64 64"
+      role="img"
+      aria-label="GuardRail Gate logo"
+    >
+      <rect
+        x="2"
+        y="2"
+        width="60"
+        height="60"
+        rx="14"
+        fill="var(--color-surface)"
+        stroke="var(--color-border)"
+        strokeWidth="2"
+      />
+      <path
+        d="M32 10L50 18v14c0 12-7.8 20.4-18 24-10.2-3.6-18-12-18-24V18l18-8z"
+        fill="var(--color-bg)"
+        stroke="var(--color-primary)"
+        strokeWidth="3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M24 32l6 6 11-12"
+        fill="none"
+        stroke="var(--color-accent)"
+        strokeWidth="4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function StatusIcon({ kind }: { kind: DecisionKind }) {
+  if (kind === 'allow') {
+    return (
+      <svg className="badge-icon" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
+        <path
+          d="M5 8.2l2 2 4-4.2"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'sanitize') {
+    return (
+      <svg className="badge-icon" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M8 1.5l5 2v4.3c0 3.3-2.1 5.6-5 6.7-2.9-1.1-5-3.4-5-6.7V3.5l5-2z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M5.5 8h5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === 'flag') {
+    return (
+      <svg className="badge-icon" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M8 2L14.5 13.5h-13L8 2z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M8 6.3v3.3M8 11.7v.3"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg className="badge-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
+      <path
+        d="M5.5 5.5l5 5M10.5 5.5l-5 5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function DecisionBadge({ action, label }: { action: DecisionKind; label?: string }) {
+  return (
+    <span className={`badge ${action}`}>
+      <StatusIcon kind={action} />
+      <span>{label ?? action}</span>
+    </span>
+  );
+}
+
+function ThemeToggleIcon({ theme }: { theme: ThemeMode }) {
+  if (theme === 'dark') {
+    return (
+      <svg className="badge-icon" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        <path
+          d="M8 1.3v1.5M8 13.2v1.5M1.3 8h1.5M13.2 8h1.5M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M12.8 3.2l-1.1 1.1M4.3 11.7l-1.1 1.1"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg className="badge-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return localStorage.getItem('grg-theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [draftKey, setDraftKey] = useState('grg-dev-key');
   const [apiKey, setApiKey] = useState('grg-dev-key');
   const [authPaused, setAuthPaused] = useState(false);
@@ -81,7 +254,18 @@ export default function App() {
   // List creation state
   const [newListType, setNewListType] = useState<'deny' | 'allow'>('deny');
   const [newPattern, setNewPattern] = useState('');
-  const [newMatchType, setNewMatchType] = useState<'substring' | 'regex' | 'exact_hash'>('substring');
+  const [newMatchType, setNewMatchType] = useState<'substring' | 'regex' | 'exact_hash'>(
+    'substring'
+  );
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('grg-theme', theme);
+    } catch {
+      // Ignore storage failures in restricted browser profiles
+    }
+  }, [theme]);
 
   const authHeaders = useMemo(
     () => ({
@@ -314,16 +498,42 @@ export default function App() {
   const maxReason = Math.max(1, ...(summary?.top_reasons.map((r) => r.count) ?? [1]));
   const maxBin = Math.max(1, ...latencyBuckets.map((b) => b.count));
 
+  const connectionAction: DecisionKind = connecting
+    ? 'flag'
+    : connected
+      ? 'allow'
+      : 'block';
+  const connectionLabel = connecting
+    ? 'Connecting'
+    : connected
+      ? 'Connected'
+      : authPaused
+        ? 'Auth Required'
+        : 'Offline';
+
+  const scanReasonCodes = Array.isArray(scanResult?.reason_codes)
+    ? (scanResult.reason_codes as string[])
+    : [];
+  const scanEvidence: EvidenceSpanItem[] = Array.isArray(scanResult?.layer_results)
+    ? (scanResult.layer_results as LayerResultItem[]).flatMap((lr) =>
+        (lr.evidence_spans ?? []).map((sp) => ({ ...sp, layer: lr.layer }))
+      )
+    : [];
+
   return (
     <div className="shell">
       <div className="topbar">
-        <div className="brand">
-          <h1>GuardRail Gate</h1>
-          <p>The gate every prompt must pass: real-time injection &amp; jailbreak firewall</p>
+        <div className="brand-lockup">
+          <BrandLogo />
+          <div className="brand">
+            <h1>GuardRail Gate</h1>
+            <p>The gate every prompt must pass: real-time injection &amp; jailbreak firewall</p>
+          </div>
         </div>
         <div className="controls">
           <input
             type="text"
+            className="code-input"
             value={draftKey}
             onChange={(e) => setDraftKey(e.target.value)}
             onKeyDown={(e) => {
@@ -340,6 +550,15 @@ export default function App() {
           <button type="button" className="ghost" onClick={handleRefresh} disabled={refreshing}>
             {refreshing ? 'Refreshing...' : 'Refresh'}
           </button>
+          <button
+            type="button"
+            className="ghost"
+            aria-pressed={theme === 'light'}
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          >
+            <ThemeToggleIcon theme={theme} />
+            <span>{theme === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+          </button>
           <a className="btn-link ghost" href="/docs" target="_blank" rel="noreferrer">
             OpenAPI
           </a>
@@ -349,16 +568,8 @@ export default function App() {
         </div>
       </div>
 
-      <div className="status-bar">
-        <span className={`badge ${connected ? 'allow' : 'block'}`}>
-          {connecting
-            ? 'Connecting'
-            : connected
-              ? 'Connected'
-              : authPaused
-                ? 'Auth Required'
-                : 'Offline'}
-        </span>
+      <div className="status-bar" role="status" aria-live="polite">
+        <DecisionBadge action={connectionAction} label={connectionLabel} />
         <span>
           {statusNotice ||
             (lastSyncedAt
@@ -368,33 +579,34 @@ export default function App() {
       </div>
 
       {errorMsg && (
-        <div className="card" style={{ borderColor: '#ef4444', marginBottom: 16 }}>
-          {errorMsg}
+        <div className="card error-banner" role="alert">
+          <StatusIcon kind="block" />
+          <span>{errorMsg}</span>
         </div>
       )}
 
       <div className="kpi-grid">
         <div className="kpi">
           <div className="label">Total Requests</div>
-          <div className="value">{summary?.total_requests ?? 0}</div>
+          <div className="value mono">{summary?.total_requests ?? 0}</div>
         </div>
         <div className="kpi">
           <div className="label">Block Rate</div>
-          <div className="value">{((summary?.block_rate ?? 0) * 100).toFixed(1)}%</div>
+          <div className="value mono">{((summary?.block_rate ?? 0) * 100).toFixed(1)}%</div>
         </div>
         <div className="kpi">
           <div className="label">Latency p50 / p95</div>
-          <div className="value">
+          <div className="value mono">
             {summary?.latency_p50_ms ?? 0} / {summary?.latency_p95_ms ?? 0} ms
           </div>
         </div>
         <div className="kpi">
           <div className="label">Pending Reviews</div>
-          <div className="value">{summary?.pending_reviews ?? 0}</div>
+          <div className="value mono">{summary?.pending_reviews ?? 0}</div>
         </div>
         <div className="kpi">
           <div className="label">Active Pipeline</div>
-          <div className="value" style={{ fontSize: '1rem' }}>
+          <div className="value compact mono">
             L0+L1 ({ready?.rule_count ?? 0})
             {ready?.ml_loaded ? ' + ONNX' : ''}
             {ready?.vector_loaded ? ' + FAISS' : ''}
@@ -402,10 +614,13 @@ export default function App() {
         </div>
       </div>
 
-      <div className="tabs">
+      <div className="tabs" role="tablist" aria-label="Dashboard sections">
         {(['overview', 'review', 'scanner', 'lists', 'audit'] as TabKey[]).map((k) => (
           <button
             key={k}
+            type="button"
+            role="tab"
+            aria-selected={tab === k}
             className={`tab ${tab === k ? 'active' : ''}`}
             onClick={() => setTab(k)}
           >
@@ -425,18 +640,20 @@ export default function App() {
             {summary?.top_reasons.length ? (
               summary.top_reasons.map((r) => (
                 <div className="bar-row" key={r.reason}>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.reason}</span>
+                  <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {r.reason}
+                  </span>
                   <div className="bar-track">
                     <div
                       className="bar-fill"
                       style={{ width: `${(r.count / maxReason) * 100}%` }}
                     />
                   </div>
-                  <span>{r.count}</span>
+                  <span className="mono">{r.count}</span>
                 </div>
               ))
             ) : (
-              <p style={{ color: '#93a4c7' }}>No rule triggers recorded yet.</p>
+              <p className="muted-text">No rule triggers recorded yet.</p>
             )}
           </div>
 
@@ -444,17 +661,14 @@ export default function App() {
             <h3>Recent Latency Histogram</h3>
             {latencyBuckets.map((b) => (
               <div className="bar-row" key={b.label}>
-                <span>{b.label}</span>
+                <span className="mono">{b.label}</span>
                 <div className="bar-track">
                   <div
-                    className="bar-fill"
-                    style={{
-                      width: `${(b.count / maxBin) * 100}%`,
-                      background: '#22c55e',
-                    }}
+                    className="bar-fill allow"
+                    style={{ width: `${(b.count / maxBin) * 100}%` }}
                   />
                 </div>
-                <span>{b.count}</span>
+                <span className="mono">{b.count}</span>
               </div>
             ))}
           </div>
@@ -478,30 +692,34 @@ export default function App() {
             <tbody>
               {reviews.map((item) => (
                 <tr key={item.item_id}>
-                  <td>{item.request_id}</td>
-                  <td>{item.route}</td>
-                  <td>{item.risk_score}</td>
-                  <td>{item.reason_codes.join(', ')}</td>
-                  <td>{item.redacted_preview}</td>
+                  <td className="mono">{item.request_id}</td>
+                  <td className="mono">{item.route}</td>
+                  <td className="mono">{item.risk_score}</td>
+                  <td className="mono">{item.reason_codes.join(', ')}</td>
+                  <td className="mono">{item.redacted_preview}</td>
                   <td style={{ display: 'flex', gap: 6 }}>
                     <button
+                      type="button"
                       className="ok"
                       onClick={() => resolveReview(item.item_id, 'approve_benign')}
                     >
-                      Approve Benign
+                      <StatusIcon kind="allow" />
+                      <span>Approve Benign</span>
                     </button>
                     <button
+                      type="button"
                       className="danger"
                       onClick={() => resolveReview(item.item_id, 'confirm_attack')}
                     >
-                      Confirm Attack
+                      <StatusIcon kind="block" />
+                      <span>Confirm Attack</span>
                     </button>
                   </td>
                 </tr>
               ))}
               {!reviews.length && (
                 <tr>
-                  <td colSpan={6} style={{ color: '#93a4c7' }}>
+                  <td colSpan={6} className="muted-text">
                     No pending flagged items.
                   </td>
                 </tr>
@@ -516,6 +734,7 @@ export default function App() {
           <h3>Interactive /v1/scan Tester</h3>
           <div className="controls" style={{ marginBottom: 10 }}>
             <select
+              aria-label="Scan direction"
               value={scanDirection}
               onChange={(e) => setScanDirection(e.target.value as 'inbound' | 'outbound')}
             >
@@ -530,17 +749,62 @@ export default function App() {
               />
               Sanitize suspicious spans
             </label>
-            <button onClick={handleScan} disabled={scanning}>
+            <button type="button" onClick={handleScan} disabled={scanning}>
               {scanning ? 'Scanning...' : 'Run Scan'}
             </button>
           </div>
           <textarea
+            aria-label="Prompt text to scan"
             rows={4}
             style={{ width: '100%', marginBottom: 12 }}
             value={scanText}
             onChange={(e) => setScanText(e.target.value)}
           />
-          {scanResult && <pre>{JSON.stringify(scanResult, null, 2)}</pre>}
+          {scanResult && (
+            <>
+              {typeof scanResult.action === 'string' && (
+                <div className="verdict-summary">
+                  <div className="verdict-header">
+                    <DecisionBadge action={normalizeDecision(scanResult.action)} />
+                    <span className="mono">
+                      score={String(scanResult.risk_score ?? '-')}
+                    </span>
+                    <span className="mono">
+                      latency={String(scanResult.latency_ms ?? '-')} ms
+                    </span>
+                    {typeof scanResult.request_id === 'string' && (
+                      <span className="mono muted-text">{scanResult.request_id}</span>
+                    )}
+                  </div>
+                  {scanReasonCodes.length > 0 && (
+                    <div className="chip-list">
+                      {scanReasonCodes.map((code) => (
+                        <span className="code-chip" key={code}>
+                          {code}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {scanEvidence.length > 0 && (
+                    <div className="evidence-list">
+                      {scanEvidence.map((ev, idx) => (
+                        <div className="evidence-item mono" key={`${ev.rule_id ?? idx}-${idx}`}>
+                          <strong>
+                            L{ev.layer ?? '?'} {ev.rule_id ?? ev.label ?? 'evidence'}
+                          </strong>
+                          {typeof ev.start === 'number' && typeof ev.end === 'number'
+                            ? ` [${ev.start}:${ev.end}]`
+                            : ''}
+                          {ev.snippet ? `: ${ev.snippet}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <pre>{JSON.stringify(scanResult, null, 2)}</pre>
+            </>
+          )}
         </div>
       )}
 
@@ -549,6 +813,7 @@ export default function App() {
           <h3>Allow &amp; Deny Lists</h3>
           <div className="controls" style={{ marginBottom: 14 }}>
             <select
+              aria-label="List type"
               value={newListType}
               onChange={(e) => setNewListType(e.target.value as 'allow' | 'deny')}
             >
@@ -556,6 +821,7 @@ export default function App() {
               <option value="allow">Allow List</option>
             </select>
             <select
+              aria-label="Match type"
               value={newMatchType}
               onChange={(e) =>
                 setNewMatchType(e.target.value as 'substring' | 'regex' | 'exact_hash')
@@ -566,12 +832,15 @@ export default function App() {
               <option value="exact_hash">Exact Hash</option>
             </select>
             <input
+              className="code-input"
               style={{ minWidth: 260 }}
               placeholder="Pattern or hash..."
               value={newPattern}
               onChange={(e) => setNewPattern(e.target.value)}
             />
-            <button onClick={handleAddList}>Add Entry</button>
+            <button type="button" onClick={handleAddList}>
+              Add Entry
+            </button>
           </div>
           <table>
             <thead>
@@ -587,15 +856,17 @@ export default function App() {
               {[...denyList, ...allowList].map((e) => (
                 <tr key={e.entry_id}>
                   <td>
-                    <span className={`badge ${e.list_type === 'deny' ? 'block' : 'allow'}`}>
-                      {e.list_type}
-                    </span>
+                    <DecisionBadge
+                      action={e.list_type === 'deny' ? 'block' : 'allow'}
+                      label={e.list_type}
+                    />
                   </td>
-                  <td>{e.match_type}</td>
-                  <td>{e.pattern}</td>
+                  <td className="mono">{e.match_type}</td>
+                  <td className="mono">{e.pattern}</td>
                   <td>{e.reason}</td>
                   <td>
                     <button
+                      type="button"
                       className="ghost"
                       onClick={() => handleDeleteList(e.list_type, e.entry_id)}
                     >
@@ -627,13 +898,13 @@ export default function App() {
               {audits.map((a) => (
                 <tr key={a.event_id}>
                   <td>
-                    <span className={`badge ${a.action}`}>{a.action}</span>
+                    <DecisionBadge action={normalizeDecision(a.action)} />
                   </td>
-                  <td>{a.route}</td>
-                  <td>{a.risk_score}</td>
-                  <td>{a.latency_ms} ms</td>
-                  <td>{a.reason_codes.join(', ')}</td>
-                  <td>{a.redacted_preview}</td>
+                  <td className="mono">{a.route}</td>
+                  <td className="mono">{a.risk_score}</td>
+                  <td className="mono">{a.latency_ms} ms</td>
+                  <td className="mono">{a.reason_codes.join(', ')}</td>
+                  <td className="mono">{a.redacted_preview}</td>
                 </tr>
               ))}
             </tbody>

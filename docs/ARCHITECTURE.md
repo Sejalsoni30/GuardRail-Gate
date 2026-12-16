@@ -1,6 +1,17 @@
-# GuardRail Gate Architecture & Design Document
+<p align="left">
+  <img src="logo.svg" alt="GuardRail Gate logo" width="44" align="left" />
+  <h1>GuardRail Gate Architecture &amp; Design Document</h1>
+</p>
 
 > **The gate every prompt must pass: real-time injection and jailbreak protection for any LLM.**
+
+![Theme Warm Dark](https://img.shields.io/badge/Surface-%23292524-292524?style=flat-square&labelColor=1C1917)
+![Primary Amber](https://img.shields.io/badge/Primary-%23F59E0B-F59E0B?style=flat-square&labelColor=1C1917)
+![Accent Amber](https://img.shields.io/badge/Accent-%23FCD34D-FCD34D?style=flat-square&labelColor=1C1917)
+![Allow](https://img.shields.io/badge/Allow-%2322C55E-22C55E?style=flat-square&labelColor=1C1917)
+![Sanitize](https://img.shields.io/badge/Sanitize-%233B82F6-3B82F6?style=flat-square&labelColor=1C1917)
+![Flag](https://img.shields.io/badge/Flag-%23F59E0B-F59E0B?style=flat-square&labelColor=1C1917)
+![Block](https://img.shields.io/badge/Block-%23EF4444-EF4444?style=flat-square&labelColor=1C1917)
 
 ## 1. System Overview
 
@@ -22,6 +33,7 @@ Every request traverses a **cheapest-first layered inspection pipeline** where e
 ## 2. Architecture Diagram
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#1C1917', 'primaryColor': '#292524', 'primaryTextColor': '#FAFAF9', 'primaryBorderColor': '#F59E0B', 'lineColor': '#F59E0B', 'secondaryColor': '#292524', 'tertiaryColor': '#44403C'}}}%%
 flowchart TB
     Client["Client App / SDK / Agent"] -->|"HTTP Proxy or /v1/scan"| Ingress["API Gateway and Auth Middleware"]
     Ingress -->|"Tenant Key, Rate Limit, Size Caps"| CacheCheck{"Allow/Deny List or Cache Hit?"}
@@ -60,6 +72,7 @@ flowchart TB
 ## 3. End-to-End Request & Streaming Data Flow
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#1C1917', 'primaryColor': '#292524', 'primaryTextColor': '#FAFAF9', 'primaryBorderColor': '#F59E0B', 'lineColor': '#F59E0B', 'actorBkg': '#292524', 'actorBorder': '#F59E0B', 'actorTextColor': '#FAFAF9', 'signalColor': '#FCD34D', 'signalTextColor': '#FAFAF9'}}}%%
 sequenceDiagram
     autonumber
     participant C as Client Application
